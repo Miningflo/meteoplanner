@@ -11,7 +11,7 @@ ICON-EU, ECMWF IFS 0.25°). Static site (Vite + TypeScript, Canvas 2D, Leaflet),
 ```bash
 npm install
 npm run dev          # http://localhost:5173   (on WSL + /mnt/c set CHOKIDAR_USEPOLLING=1 so edits are picked up)
-npm test             # Vitest (134 tests)
+npm test             # Vitest (145 tests)
 npm run fetch:weather    # METAR/TAF snapshot into public/data for local development
 npm run build        # type-check + static build in dist/
 npm run build:airports   # regenerate src/data-build/airports.json from OurAirports
@@ -59,6 +59,16 @@ npm run build:airports   # regenerate src/data-build/airports.json from OurAirpo
    The simple mask "in cloud and −15 ≤ T ≤ 0 °C" remains as an optional layer (off by default). ICON-D2's `convective_cloud_base/top` were 0.0 in every hour of three summer test runs, so they are not used.
 8. **Convection flag:** CAPE ≥ 300 J/kg → TCU, ≥ 1000 → CB. **Heuristic placeholders, unvalidated** (`met/cloud.ts`, one place to change). Convective cloud base/top are fetched for ICON-D2 but not drawn yet (the API returned 0.0 in a non-convective situation, so their meaning needs checking in a convective case first).
 9. **Sanity checks** (`met/sanity.ts`): RH outside 0–100 %, non-increasing geopotential height → red banner and the column is **not plotted**; temperature inversions are noted in the legend.
+
+## Via points: overflight or stop
+
+An intermediate point in the route text is **overflown at cruise altitude by default** (`EBZW EBBR EBAW`). Add **`*`** to land there (`EBZW EBBR* EBAW`, also `50.5,5.1*`):
+
+* the flight is split into one segment per leg, each with its own climb / cruise / descent: the path **descends to the field elevation** (a square **STOP** marker) and climbs out again; a leg too short for the cruise altitude gets a single **TOP**;
+* the aircraft stands on the ground for the **ground time at a stop** (Aircraft profile, default **15 min — my assumption, change it**): every later ETA, and therefore the model time used for the weather after the stop, is shifted by that time; leaving the stop the wind at the field elevation is used;
+* the time axis shows **arrival→departure** at the stop and the hover read-out says "STOP at EBBR: arrive …, leave … (15 min on the ground, field 175 ft)";
+* every intermediate **airport** — stop or not — gets its **field elevation** on the chart, its **meteogram** (with arrival / departure marks) and is included in the METAR/TAF list; a plain coordinate has none of these;
+* a `*` on the first or last point is ignored. Nothing else about the route changes (an unmarked via point behaves exactly as before — the golden snapshot is unchanged).
 
 ## Station mode — one airport, weather over time
 

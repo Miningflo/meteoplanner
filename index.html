@@ -19,7 +19,7 @@
   <main>
     <section class="panel controls" aria-label="Flight inputs">
       <div class="row">
-        <label class="grow">Route <small>ICAO or lat,lon, separated by spaces — <b>one airport = weather evolution over it</b></small>
+        <label class="grow">Route <small>ICAO or lat,lon, separated by spaces — <b>one airport = weather evolution over it</b>; add <b>*</b> to land at a via point (<code>EBZW EBBR* EBAW</code>)</small>
           <input id="route" type="text" value="EBZW EBAW" spellcheck="false" autocapitalize="characters" />
         </label>
         <button id="update" class="primary" type="button">Update</button>
@@ -66,6 +66,7 @@
           <label>Climb (ft/min)<input id="climb" type="number" min="100" max="3000" step="50" /></label>
           <label>Descent (ft/min)<input id="descent" type="number" min="100" max="3000" step="50" /></label>
           <label>Service ceiling (ft)<input id="ceiling" type="number" min="3000" max="30000" step="500" /></label>
+          <label>Ground time at a stop (min) <small>for via points marked *</small><input id="groundMin" type="number" min="0" max="240" step="5" /></label>
           <label>Crosswind limit (kt) <small>optional, draws a line in the meteograms</small><input id="crossLimit" type="number" min="0" max="40" step="1" placeholder="none" /></label>
         </div>
         <small>Default: Tecnam P-Mentor (Rotax 912iSc). Saved in this browser.</small>

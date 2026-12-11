@@ -31,7 +31,7 @@ const STORE = 'meteoplanner.settings.v1';
 interface Settings {
   route: string; model: ModelId; cruise: string; zone: Zone; depMs: number;
   aircraft: Aircraft; cloud: CloudSettings; layers: Layers; sampleKm: number; fetchKm: number; yMax: number;
-  alt: string; crossLimit?: number; workerUrl: string; convPct: number; highContrast: boolean; spanH: number;
+  alt: string; crossLimit?: number; workerUrl: string; convPct: number; highContrast: boolean; spanH: number; groundMin: number;
 }
 
 const roundUp5 = (ms: number) => Math.ceil(ms / 300000) * 300000;
@@ -39,7 +39,7 @@ const DEFAULTS: Settings = {
   route: 'EBZW EBAW', model: 'icon_d2', cruise: '3500', zone: 'UTC', depMs: roundUp5(Date.now() + 3600e3),
   aircraft: { tasKt: 100, climbFpm: 650, descentFpm: 500, ceilingFt: 13000 }, // Tecnam P-Mentor
   cloud: DEFAULT_CLOUD, layers: DEFAULT_LAYERS, sampleKm: 5, fetchKm: 10, yMax: 12000,
-  alt: '', convPct: 0, highContrast: false, spanH: 36, workerUrl: (import.meta.env.VITE_WORKER_URL as string | undefined) ?? '',
+  alt: '', convPct: 0, highContrast: false, spanH: 36, groundMin: 15, workerUrl: (import.meta.env.VITE_WORKER_URL as string | undefined) ?? '',
 };
 
 function loadSettings(): Settings {
@@ -114,7 +114,7 @@ function runModel(data: ModelData, cruiseFt: number): CrossSection {
   }
   return computeCrossSection({
     waypoints: L.wps, samples: L.samples, terrainM: L.terrain, terrainMaxM: L.terrainMax, fetchDistances: L.fetchD, data,
-    depMs: effectiveDepMs(), aircraft: S.aircraft, cruiseFt, cloud: S.cloud, yMaxFt: S.yMax, rowFt: 250, convectivePct: S.convPct,
+    depMs: effectiveDepMs(), aircraft: S.aircraft, cruiseFt, cloud: S.cloud, yMaxFt: S.yMax, rowFt: 250, convectivePct: S.convPct, groundMin: S.groundMin,
   });
 }
 
@@ -132,7 +132,7 @@ function applyModeUi(count: number) {
 
 // ---- Phase 2 panels ------------------------------------------------------------------------------
 const tableEl = $('table'), soundEl = $('soundings'), meteoEl = $('meteograms'), meteoStatus = $('meteoStatus'), metarEl = $('metar');
-interface MeteoItem { ref: AirfieldRef; role: 'dep' | 'dest' | 'alt'; fc?: AirfieldForecast; error?: string }
+interface MeteoItem { ref: AirfieldRef; role: 'dep' | 'via' | 'dest' | 'alt'; wpIndex?: number; fc?: AirfieldForecast; error?: string }
 let meteoItems: MeteoItem[] = [];
 let metarState: { results: StationResult[]; error?: string; loading?: boolean } = { results: [] };
 
@@ -141,9 +141,11 @@ function refOf(w: Waypoint): AirfieldRef {
   return a ? { icao: a.icao, name: a.name, lat: a.lat, lon: a.lon, elevFt: a.elevFt } : { icao: w.name, name: 'point on route', lat: w.lat, lon: w.lon, elevFt: null };
 }
 
-function airfieldRefs(wps: Waypoint[]): { ref: AirfieldRef; role: MeteoItem['role'] }[] {
-  const out: { ref: AirfieldRef; role: MeteoItem['role'] }[] = [{ ref: refOf(wps[0]), role: 'dep' }];
-  if (wps.length > 1) out.push({ ref: refOf(wps[wps.length - 1]), role: 'dest' });
+function airfieldRefs(wps: Waypoint[]): { ref: AirfieldRef; role: MeteoItem['role']; wpIndex?: number }[] {
+  const out: { ref: AirfieldRef; role: MeteoItem['role']; wpIndex?: number }[] = [{ ref: refOf(wps[0]), role: 'dep', wpIndex: 0 }];
+  // every intermediate AIRPORT gets its weather too (a plain coordinate has no airfield)
+  wps.forEach((w, k) => { if (k > 0 && k < wps.length - 1 && w.icao) out.push({ ref: refOf(w), role: 'via', wpIndex: k }); });
+  if (wps.length > 1) out.push({ ref: refOf(wps[wps.length - 1]), role: 'dest', wpIndex: wps.length - 1 });
   const alt = S.alt.trim().toUpperCase();
   const a = alt ? findAirport(alt) : undefined;
   if (a && !out.some((o) => o.ref.icao === a.icao)) out.push({ ref: { icao: a.icao, name: a.name, lat: a.lat, lon: a.lon, elevFt: a.elevFt }, role: 'alt' });
@@ -174,7 +176,12 @@ function drawMeteograms() {
     const start = Math.max(times[0], Math.min(nowH, dep) - 3600e3);
     const end = Math.min(times[times.length - 1], Math.max(start + 36 * 3600e3, dep + 12 * 3600e3));
     const mg = buildMeteogram(it.fc, runwayEnds(it.ref.icao), start, end);
-    const marks = it.role === 'dep' ? [{ label: cs?.mode === 'time' ? 'start' : 'dep', ms: dep }] : cs ? [{ label: 'ETA', ms: cs.arrMs }] : [];
+    let marks: { label: string; ms: number }[] = [];
+    if (it.role === 'dep') marks = [{ label: cs?.mode === 'time' ? 'start' : 'dep', ms: dep }];
+    else if (cs && it.role === 'via') {
+      const smp = cs.samples.find((x) => x.waypoint === it.wpIndex);
+      if (smp) marks = smp.departMs !== undefined ? [{ label: 'arr', ms: smp.etaMs }, { label: 'dep', ms: smp.departMs }] : [{ label: 'ETA', ms: smp.etaMs }];
+    } else if (cs) marks = [{ label: 'ETA', ms: cs.arrMs }];
     const canvas = document.createElement('canvas'); box.append(canvas);
     const H = meteogramHeight();
     drawMeteogram(fitCanvas(canvas, W, H), W, H, mg, { marks, crossLimitKt: S.crossLimit, highContrast: S.highContrast });
@@ -207,7 +214,7 @@ async function loadMetar(wps: Waypoint[]) {
   const render = (extra: Partial<Parameters<typeof renderMetar>[1]>) => renderMetar(metarEl, { source: S.workerUrl ? 'worker' : 'snapshot', from, results: [], nowMs: Date.now(), departureIcao, ...extra });
   render({ loading: true });
   try {
-    const icaos = [wps[0].icao, wps[wps.length - 1].icao, S.alt.trim().toUpperCase()].filter((x): x is string => !!x);
+    const icaos = [...wps.map((w) => w.icao), S.alt.trim().toUpperCase()].filter((x): x is string => !!x);
     const ids = stationList(icaos);
     let ms: AwcMetar[], ts: AwcTaf[], snapshot: { fetchedMs: number; stations: string[] } | undefined;
     if (S.workerUrl) {
@@ -384,7 +391,7 @@ function legendHtml(c: CrossSection): string {
     <li><b>Wind symbols:</b> the circle is the model cloud cover in eighths (empty = clear, full = overcast; a ring around it = calm), barbs as usual, number = °C. <b>Brown dash-dot lines</b> are isotachs: dash + 1 dot = 25 kt, + 2 dots = 50 kt, + 3 dots = 75 kt (strong wind = 25 kt or more).</li>
     <li><b>Terrain:</b> dark brown = under the track; <b>light brown</b> = highest terrain within 5 NM of the track (Open-Meteo 90 m DEM, sampled at ±2.5 and ±5 NM). The coloured bar on top is the sun at each position and ETA: yellow day, orange civil twilight, navy night (NOAA solar equations; sunrise/sunset = sun centre at −0.833°). The optional sky background blends from blue (day) to dark (night).</li>
     <li><b>Purple dashed:</b> surface-based cloud-base estimate, LCL ≈ 125 m × (T − Td) from 2 m values.</li>
-    <li><b>Dotted grey:</b> flight levels, from ISA pressure altitude located in the model column (they rise and fall with the real atmosphere).${tm ? '' : ' <b>Pink:</b> planned path with TOC / TOD.'}</li>
+    <li><b>Dotted grey:</b> flight levels, from ISA pressure altitude located in the model column (they rise and fall with the real atmosphere).${tm ? '' : ' <b>Pink:</b> planned path with TOC / TOD.'}${c.stops?.length ? ` <b>■ STOP:</b> a via point marked * — the path descends to the field elevation and climbs out again after ${c.stops[0].groundMin.toFixed(0)} min on the ground (setting); later times are shifted accordingly. A via point without * is overflown at cruise altitude.` : ''}</li>
     <li><b>Right margin:</b> model levels, ● native, ○ interpolated by the provider. Numbers with ° are temperatures (°C); barbs are wind in kt.</li>
     <li>Heights use each column's own geopotential height; levels below the terrain are masked. Values are interpolated linearly in time between forecast hours${tm ? '' : ` and along the route between model points ${S.fetchKm} km apart`}.${inv ? ` ${inv} temperature inversion(s) noted in the columns.` : ''}</li>
     <li><b>${m.label}:</b> ${m.note}</li>
@@ -395,7 +402,7 @@ function legendHtml(c: CrossSection): string {
 function initControls() {
   routeEl.value = S.route; modelEl.value = S.model; cruiseEl.value = S.cruise;
   num('tas').value = String(S.aircraft.tasKt); num('climb').value = String(S.aircraft.climbFpm);
-  num('descent').value = String(S.aircraft.descentFpm); num('ceiling').value = String(S.aircraft.ceilingFt);
+  num('descent').value = String(S.aircraft.descentFpm); num('groundMin').value = String(S.groundMin); num('ceiling').value = String(S.aircraft.ceilingFt);
   num('ccThr').value = String(S.cloud.modelThreshold); num('rhThr').value = String(S.cloud.rhThreshold);
   ($('span') as HTMLSelectElement).value = String(S.spanH);
   altEl.value = S.alt; num('crossLimit').value = S.crossLimit ? String(S.crossLimit) : ''; num('workerUrl').value = S.workerUrl;
@@ -425,6 +432,7 @@ const acField = (id: string, key: keyof Aircraft) => num(id).addEventListener('i
   const v = Number(num(id).value);
   if (Number.isFinite(v) && v > 0) { S.aircraft[key] = v; save(); recompute(); }
 });
+num('groundMin').addEventListener('input', () => { const v = Number(num('groundMin').value); if (Number.isFinite(v) && v >= 0 && v <= 240) { S.groundMin = v; save(); recompute(); } });
 acField('tas', 'tasKt'); acField('climb', 'climbFpm'); acField('descent', 'descentFpm'); acField('ceiling', 'ceilingFt');
 
 document.querySelectorAll<HTMLInputElement>('input[name=cloud]').forEach((r) => r.addEventListener('change', () => { if (r.checked) { S.cloud = { ...S.cloud, mode: r.value as CloudSettings['mode'] }; save(); recompute(); } }));

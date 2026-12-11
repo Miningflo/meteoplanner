@@ -51,11 +51,11 @@ export class RouteMap {
     this.markers.forEach((m) => m.remove());
     this.markers = this.wps.map((w, i) => {
       const last = i === this.wps.length - 1, end = i === 0 || last;
-      const icon = L.divIcon({ className: '', iconSize: [0, 0], html: `<div style="transform:translate(-50%,-100%);white-space:nowrap;font:600 11px system-ui;background:${end ? '#14304d' : '#c2185b'};color:#fff;padding:2px 6px;border-radius:10px;border:1px solid #fff">${w.name}</div>` });
+      const icon = L.divIcon({ className: '', iconSize: [0, 0], html: `<div style="transform:translate(-50%,-100%);white-space:nowrap;font:600 11px system-ui;background:${end ? '#14304d' : '#c2185b'};color:#fff;padding:2px 6px;border-radius:10px;border:1px solid #fff">${w.name}${w.stop ? ' ⬇ stop' : ''}</div>` });
       const m = L.marker([w.lat, w.lon], { draggable: true, icon }).addTo(this.map);
       m.on('dragend', () => {
         const p = m.getLatLng();
-        this.wps = this.wps.map((x, k) => (k === i ? { name: `${p.lat.toFixed(2)},${p.lng.toFixed(2)}`, lat: +p.lat.toFixed(4), lon: +p.lng.toFixed(4) } : x));
+        this.wps = this.wps.map((x, k) => (k === i ? { name: `${p.lat.toFixed(2)},${p.lng.toFixed(2)}`, lat: +p.lat.toFixed(4), lon: +p.lng.toFixed(4), ...(x.stop ? { stop: true } : {}) } : x));
         this.draw(); this.onChange(this.wps);
       });
       if (!end) m.on('contextmenu', () => { this.wps = this.wps.filter((_, k) => k !== i); this.draw(); this.onChange(this.wps); });

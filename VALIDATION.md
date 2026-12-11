@@ -1,6 +1,6 @@
 # Validation
 
-Automated checks (`npm test`, 134 tests) cover the maths: great-circle sampling, ETA/wind iteration, time interpolation,
+Automated checks (`npm test`, 145 tests) cover the maths: great-circle sampling, ETA/wind iteration, time interpolation,
 ln p interpolation, ISA flight-level pressures, head/tailwind, terrain masking, LCL, cloud rules, sanity checks, time zones,
 Phase 2: wind/temp table, pressure-at-height, Skew-T maths, runway components and 15-minute/hourly merging, METAR/TAF decoding on saved **real** aviationweather.gov data, and the Worker handler. Plus a **golden snapshot** (`tests/__snapshots__`) of the computed cross-section data for a saved ICON-D2 response
 (`tests/fixtures/icon-d2-ebzw-ebaw.json`, run 2026-12-11 15:00Z). If a snapshot changes, check that the change is intended before updating it.
@@ -111,3 +111,11 @@ Found and fixed while building Phase 3:
 * Compare the 0 °C line and cloud base at one time with the **Skew-T** for that time, and with an actual **METAR/TAF** over the first hours: the model starts at its run time, so check the first columns against the latest METAR and the later ones against the TAF.
 * The section is the model *at one grid point*: showers, fog and local effects smaller than the grid (2 km for ICON-D2) are not resolved — the model-agreement view shows how much the models disagree about timing.
 * Found while building it: an epsilon in the wrong place dropped the last column of a section whose span was an exact multiple of the step; a CSS rule (`label { display: flex }`) overrode the `hidden` attribute so the Span selector stayed visible in route mode — both fixed and covered.
+
+## Via points and stops
+
+* Plan a real two-leg flight with a stop (e.g. `EBZW EBBR* EBAW`) and check by hand: the descent to the field and the climb-out are plausible for your aircraft (default 650 ft/min climb, 500 ft/min descent) and the ground time you set; the ETAs after the stop equal the departure time from the stop plus the leg time.
+* A leg too short to reach the cruise altitude shows one **TOP** (the highest point reached) instead of TOC/TOD — compare with your own climb/descent estimate.
+* The wind used just after take-off is the wind at the field elevation (not the cruise wind); the weather after the stop is taken from the forecast at the *later* time.
+* Tests use a no-wind atmosphere where ground speed equals TAS, so a stop adds exactly the ground time (15 min → +0.25 h) and a via point without `*` changes nothing.
+* The route with a via airport could not be re-run on live data in the session that built this (the free Open-Meteo quota was used up by testing); it was run in the real app with the saved ICON-D2 fixture answering the API calls.

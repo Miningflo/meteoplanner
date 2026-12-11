@@ -144,7 +144,8 @@ export function drawChart(ctx: CanvasRenderingContext2D, W: number, H: number, c
 
   // ---- time axis (top) ----
   const etaAtD = (d: number): number => {
-    for (let i = 0; i < n - 1; i++) if (d <= S[i + 1].d) return S[i].etaMs + ((d - S[i].d) / (S[i + 1].d - S[i].d)) * (S[i + 1].etaMs - S[i].etaMs);
+    // after a stop the clock restarts from the departure time; the 1e-6 NM tolerance keeps a tick exactly AT the stop on its arrival time
+    for (let i = 0; i < n - 1; i++) if (d <= S[i + 1].d + 1e-6) { const t0 = S[i].departMs ?? S[i].etaMs; const f = Math.min(1, (d - S[i].d) / (S[i + 1].d - S[i].d)); return t0 + f * (S[i + 1].etaMs - t0); }
     return S[n - 1].etaMs;
   };
   const steps = [5, 10, 20, 25, 50, 100, 200];
@@ -168,11 +169,19 @@ export function drawChart(ctx: CanvasRenderingContext2D, W: number, H: number, c
       }
     }
   } else {
+    const stopXs = (cs.stops ?? []).map((st) => xOfD(st.d));
     for (let d = 0; d <= cs.totalNM + 1e-6; d += step) {
       const x = xOfD(d), e = etaAtD(d);
+      if (stopXs.some((sxp) => Math.abs(sxp - x) < 44)) continue;      // the stop has its own label (arrival → departure)
       ctx.fillStyle = P.axis; ctx.fillRect(x - 0.5, y0 - 6, 1, 6);
       ctx.fillStyle = P.text; ctx.fillText(fmtUtc(e), x, y0 - 25);
       ctx.fillStyle = P.axis; ctx.fillText(`${fmtLocal(e)} LT`, x, y0 - 11);
+    }
+    for (const st of cs.stops ?? []) {   // at a stop: arrival and departure
+      const x = xOfD(st.d);
+      ctx.fillStyle = P.axis; ctx.fillRect(x - 0.5, y0 - 6, 1, 6);
+      ctx.fillStyle = P.text; ctx.font = 'bold 11px system-ui, sans-serif'; ctx.fillText(`${fmtUtc(st.arrMs)}→${fmtUtc(st.depMs)}`, x, y0 - 25); ctx.font = '11px system-ui, sans-serif';
+      ctx.fillStyle = P.axis; ctx.fillText(`${fmtLocal(st.arrMs)}→${fmtLocal(st.depMs)} LT`, x, y0 - 11);
     }
   }
   ctx.textAlign = 'left';
@@ -366,11 +375,17 @@ export function drawChart(ctx: CanvasRenderingContext2D, W: number, H: number, c
       ctx.stroke();
     }
     ctx.fillStyle = P.path;
-    for (const [lab, d, alt] of [['TOC', cs.tocNM, cs.peakFt], ['TOD', cs.todNM, cs.peakFt]] as const) {
-      const x = xOfD(d), y = yOfFt(alt);
-      ctx.beginPath(); ctx.arc(x, y, 4, 0, 2 * Math.PI); ctx.fill();
-      ctx.textAlign = 'center'; haloText(ctx, lab, x, y - 8); ctx.textAlign = 'left';
-    }
+    const marks = cs.pathMarks ?? [{ d: cs.tocNM, altFt: cs.peakFt, label: 'TOC' }, { d: cs.todNM, altFt: cs.peakFt, label: 'TOD' }];
+    marks.forEach((m, mi) => {
+      const x = xOfD(m.d), y = yOfFt(m.altFt);
+      ctx.beginPath();
+      if (m.label === 'STOP') ctx.rect(x - 4.5, y - 4.5, 9, 9); else ctx.arc(x, y, 4, 0, 2 * Math.PI);   // a square where the aircraft lands
+      ctx.fill();
+      // a short leg puts TOC and TOD close together: spread their labels apart instead of printing them on top of each other
+      const nx = marks[mi + 1] ? xOfD(marks[mi + 1].d) : Infinity, px = marks[mi - 1] ? xOfD(marks[mi - 1].d) : -Infinity;
+      const align: CanvasTextAlign = m.label === 'TOC' && marks[mi + 1]?.label === 'TOD' && nx - x < 46 ? 'right' : m.label === 'TOD' && marks[mi - 1]?.label === 'TOC' && x - px < 46 ? 'left' : 'center';
+      ctx.textAlign = align; haloText(ctx, m.label, x + (align === 'right' ? -3 : align === 'left' ? 3 : 0), y - 9); ctx.textAlign = 'left';
+    });
   }
   ctx.restore(); // end clip
 
@@ -391,10 +406,12 @@ export function drawChart(ctx: CanvasRenderingContext2D, W: number, H: number, c
   ctx.setLineDash([]);
   ctx.fillStyle = P.terrainLine;
   cs.waypoints.forEach((w, k) => {
-    if (k !== 0 && k !== cs.waypoints.length - 1) return;
+    const end = k === 0 || k === cs.waypoints.length - 1;
+    if (!end && w.elevFt === undefined) return;          // an intermediate airport gets its field elevation, a plain coordinate does not
     const ft = w.elevFt ?? S[k === 0 ? 0 : n - 1].terrainM * FT_PER_M;
-    ctx.textAlign = k === 0 ? 'left' : 'right';
-    haloText(ctx, `${w.name} ${ft.toFixed(0)} ft`, k === 0 ? x0 + 4 : x1 - 4, y1 - 5);
+    ctx.textAlign = !end ? 'center' : k === 0 ? 'left' : 'right';
+    const x = !end ? xOfD(cs.waypointDistances[k] ?? 0) : k === 0 ? x0 + 4 : x1 - 4;
+    haloText(ctx, `${w.name} ${ft.toFixed(0)} ft`, x, y1 - 5);
   });
   ctx.textAlign = 'left';
 

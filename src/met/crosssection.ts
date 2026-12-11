@@ -1,6 +1,6 @@
 // The cross-section computation: 4D sampling, blending, vertical fields, FL lines.
 import { FT_PER_M, M_PER_FT, type RoutePoint } from '../geo/greatcircle';
-import { flightProfile } from '../geo/profile';
+import { flightProfile, type Profile } from '../geo/profile';
 import type { Waypoint } from '../geo/route';
 import { columnFromPoint } from '../data/columns';
 import { MODELS } from '../data/models';
@@ -38,6 +38,8 @@ export interface CrossSectionInput {
   rowFt: number;
   /** convective cover (%) used by the icing index; default 0 (see met/icing.ts, assumption A2) */
   convectivePct?: number;
+  /** ground time at every stop (waypoint marked with *), minutes; default 0 */
+  groundMin?: number;
 }
 
 export class TimeRangeError extends Error {}
@@ -75,6 +77,8 @@ export interface SampleResult {
   wx: Wx;
   fz: FreezingFlag;
   etaMs: number;
+  /** at a stop: when the aircraft leaves again (etaMs is the arrival) */
+  departMs?: number;
   plannedAltFt: number;
   col: Column;
   tb: TimeBlend;
@@ -119,6 +123,10 @@ export interface CrossSection {
   cruiseFt: number;
   peakFt: number;
   tocNM: number; todNM: number;
+  /** labelled points on the planned path: top of climb / descent, stops */
+  pathMarks?: { d: number; altFt: number; label: string }[];
+  /** stops (waypoints marked with *): distance, field elevation, arrival and departure */
+  stops?: { index: number; name: string; d: number; elevFt: number; arrMs: number; depMs: number; groundMin: number }[];
   path: { d: number; altFt: number }[];
   cloud: CloudSettings;
   convectivePct: number;
@@ -178,31 +186,52 @@ export function computeCrossSection(inp: CrossSectionInput): CrossSection {
     return { col: applyTerrain(blendColumns(cols, w), inp.terrainM[i]), tb, hz };
   };
 
-  const depElevFt = (inp.waypoints[0].elevFt ?? inp.terrainM[0] * FT_PER_M);
-  const destElevFt = (inp.waypoints[inp.waypoints.length - 1].elevFt ?? inp.terrainM[n - 1] * FT_PER_M);
   const cruiseFt = Math.min(inp.cruiseFt, aircraft.ceilingFt);
+  const groundH = Math.max(0, inp.groundMin ?? 0) / 60;
+  const wpAt = (i: number) => (samples[i].waypoint !== undefined ? inp.waypoints[samples[i].waypoint as number] : undefined);
+  const isStop = (i: number) => i > 0 && i < n - 1 && !!wpAt(i)?.stop;
+  const elevFtAt = (i: number) => wpAt(i)?.elevFt ?? inp.terrainM[i] * FT_PER_M;
+  // flight segments: departure -> first stop -> ... -> destination; each has its own climb, cruise and descent
+  const bounds = [0, ...samples.map((_, i) => i).filter(isStop), n - 1];
+
+  interface Seg { a: number; b: number; ts: number; prof: Profile }
+  /** Planned altitude of every sample for the current ETAs (t, hours since departure; a stop adds the ground time). */
+  const plan = (t: number[]): { alt: number[]; segs: Seg[] } => {
+    const alt = new Array<number>(n).fill(0);
+    const segs: Seg[] = [];
+    for (let k = 0; k < bounds.length - 1; k++) {
+      const a = bounds[k], b = bounds[k + 1];
+      const ts = k === 0 ? 0 : t[a] + groundH;       // leaves the stop after the ground time
+      const prof = flightProfile({ totalH: Math.max(t[b] - ts, 1e-9), depElevFt: elevFtAt(a), destElevFt: elevFtAt(b), cruiseFt, climbFpm: aircraft.climbFpm, descentFpm: aircraft.descentFpm });
+      segs.push({ a, b, ts, prof });
+      if (k === 0) alt[a] = prof.altAt(0);
+      for (let i = a + 1; i <= b; i++) alt[i] = prof.altAt(t[i] - ts);
+    }
+    return { alt, segs };
+  };
 
   // --- 4D sampling: iterate ETA <-> wind along track at the planned altitude --------------------
   let t = samples.map((s) => s.d / aircraft.tasKt); // hours, no-wind first guess
   let iterations = 0;
   for (; iterations < 4; iterations++) {
-    const prof = flightProfile({ totalH: t[n - 1], depElevFt, destElevFt, cruiseFt, climbFpm: aircraft.climbFpm, descentFpm: aircraft.descentFpm });
+    const pl = plan(t);
     const next = [0];
     for (let i = 0; i < n - 1; i++) {
       const { col } = columnAt(i, inp.depMs + t[i] * 3600e3);
-      const z = prof.altAt(t[i]) * M_PER_FT;
+      // leaving a stop the aircraft is on the ground: the wind at the field elevation
+      const z = (isStop(i) ? elevFtAt(i) : pl.alt[i]) * M_PER_FT;
       const u = sampleField(col.nodes, z, 'u', true)?.value ?? 0, v = sampleField(col.nodes, z, 'v', true)?.value ?? 0;
       const { along, cross } = trackComponents(u, v, samples[i].trackDeg);
       const gs = groundSpeed(aircraft.tasKt, along, cross);
       if (!(gs > 20)) throw new Error(`ground speed ${Number.isFinite(gs) ? gs.toFixed(0) : 'undefined'} kt at ${samples[i].d.toFixed(0)} NM: wind too strong for this TAS`);
-      next.push(next[i] + (samples[i + 1].d - samples[i].d) / gs);
+      next.push(next[i] + (isStop(i) ? groundH : 0) + (samples[i + 1].d - samples[i].d) / gs);
     }
     const delta = Math.max(...next.map((x, i) => Math.abs(x - t[i])));
     t = next;
     if (delta < 1 / 3600) { iterations++; break; }
   }
   const totalH = t[n - 1];
-  const prof = flightProfile({ totalH, depElevFt, destElevFt, cruiseFt, climbFpm: aircraft.climbFpm, descentFpm: aircraft.descentFpm });
+  const pl = plan(t);
 
   // --- final columns and vertical fields ---------------------------------------------------------
   const altitudes: number[] = [];
@@ -215,11 +244,11 @@ export function computeCrossSection(inp: CrossSectionInput): CrossSection {
     const colIssues = checkColumn(col);
     const invalid = colIssues.some((x) => x.severity === 'error');
     const ground = inp.terrainM[i];
-    const plannedAltFt = prof.altAt(t[i]);
+    const plannedAltFt = pl.alt[i];
     const wx = weatherFromCode(col.single.code);
     const r: SampleResult = {
       d: samples[i].d, lat: samples[i].lat, lon: samples[i].lon, trackDeg: samples[i].trackDeg, waypoint: samples[i].waypoint,
-      terrainM: ground, terrainMaxM: Math.max(ground, inp.terrainMaxM?.[i] ?? ground), sunElev: solarElevationDeg(samples[i].lat, samples[i].lon, etaMs), wx, fz: freezingFlag(col, col.single.precip, wx), etaMs, plannedAltFt, col, tb, hz, invalid, issues: colIssues,
+      terrainM: ground, terrainMaxM: Math.max(ground, inp.terrainMaxM?.[i] ?? ground), sunElev: solarElevationDeg(samples[i].lat, samples[i].lon, etaMs), wx, fz: freezingFlag(col, col.single.precip, wx), etaMs, ...(isStop(i) ? { departMs: etaMs + groundH * 3600e3 } : {}), plannedAltFt, col, tb, hz, invalid, issues: colIssues,
       T: [], Td: [], RH: [], cc: [], u: [], v: [], cloudFrac: [], inCloud: [], icing: [], ice: [], flFt: [],
     };
     if (!invalid) {
@@ -235,18 +264,30 @@ export function computeCrossSection(inp: CrossSectionInput): CrossSection {
     issues.push(...colIssues.map((x) => ({ ...x, message: `${x.message} (at ${samples[i].d.toFixed(0)} NM)` })));
   }
 
-  // path with TOC / TOD
-  const dAt = (tH: number): number => {
-    if (tH <= t[0]) return samples[0].d;
-    for (let i = 0; i < n - 1; i++) if (tH <= t[i + 1]) return samples[i].d + ((tH - t[i]) / (t[i + 1] - t[i])) * (samples[i + 1].d - samples[i].d);
-    return samples[n - 1].d;
-  };
-  const tocNM = dAt(prof.tocH), todNM = dAt(prof.todH);
-  const path = [{ d: 0, altFt: prof.altAt(0) }];
-  const marks = [{ d: tocNM, altFt: prof.altAt(prof.tocH) }, { d: todNM, altFt: prof.altAt(prof.todH) }];
-  for (const s of out) path.push({ d: s.d, altFt: s.plannedAltFt });
-  path.push(...marks);
+  // planned path: one climb / cruise / descent per segment, touching the field elevation at every stop
+  const pathMarks: { d: number; altFt: number; label: string }[] = [];
+  const path: { d: number; altFt: number }[] = [{ d: samples[0].d, altFt: pl.alt[0] }];
+  for (const seg of pl.segs) {
+    // absolute time (hours since departure) -> distance, inside this segment (the ground time at its start is skipped)
+    const dAt = (tH: number): number => {
+      for (let i = seg.a; i < seg.b; i++) {
+        const t0 = i === seg.a && seg.a > 0 ? seg.ts : t[i];
+        if (tH <= t[i + 1]) return samples[i].d + ((tH - t0) / (t[i + 1] - t0)) * (samples[i + 1].d - samples[i].d);
+      }
+      return samples[seg.b].d;
+    };
+    const { prof } = seg;
+    const toc = { d: dAt(seg.ts + prof.tocH), altFt: prof.altAt(prof.tocH) }, tod = { d: dAt(seg.ts + prof.todH), altFt: prof.altAt(prof.todH) };
+    if (prof.reachesCruise) { pathMarks.push({ ...toc, label: 'TOC' }, { ...tod, label: 'TOD' }); path.push(toc, tod); }
+    else { pathMarks.push({ ...toc, label: 'TOP' }); path.push(toc); }   // too short to reach the cruise altitude: one top point
+    for (let i = seg.a + 1; i <= seg.b; i++) path.push({ d: samples[i].d, altFt: pl.alt[i] });
+  }
   path.sort((a, b) => a.d - b.d);
+  const stops = bounds.slice(1, -1).map((i) => ({ index: i, name: wpAt(i)?.name ?? `stop ${i}`, d: samples[i].d, elevFt: elevFtAt(i), arrMs: inp.depMs + t[i] * 3600e3, depMs: inp.depMs + (t[i] + groundH) * 3600e3, groundMin: groundH * 60 }));
+  for (const st of stops) pathMarks.push({ d: st.d, altFt: st.elevFt, label: 'STOP' });
+  const tocNM = pathMarks.find((m) => m.label === 'TOC' || m.label === 'TOP')?.d ?? 0;
+  const todNM = [...pathMarks].reverse().find((m) => m.label === 'TOD' || m.label === 'TOP')?.d ?? 0;
+  const peakFt = Math.max(...pl.segs.map((sg) => sg.prof.peakFt));
 
   let vf = Infinity, vt = -Infinity;
   for (const s of out) { vf = Math.min(vf, s.tb.t0); vt = Math.max(vt, s.tb.t1); }
@@ -255,8 +296,8 @@ export function computeCrossSection(inp: CrossSectionInput): CrossSection {
     modelLabel: model.label, runInitMs: data.runInitMs, depMs: inp.depMs, arrMs: inp.depMs + totalH * 3600e3,
     validFromMs: vf, validToMs: vt, totalNM: samples[n - 1].d,
     waypoints: inp.waypoints, waypointDistances: samples.filter((s) => s.waypoint !== undefined).map((s) => s.d),
-    samples: out, altitudes, rowFt: inp.rowFt, yMaxFt: inp.yMaxFt, cruiseFt, peakFt: prof.peakFt,
-    tocNM, todNM, path, cloud: inp.cloud, convectivePct: inp.convectivePct ?? 0, issues, etaIterations: iterations,
+    samples: out, altitudes, rowFt: inp.rowFt, yMaxFt: inp.yMaxFt, cruiseFt, peakFt,
+    tocNM, todNM, path, pathMarks, stops, cloud: inp.cloud, convectivePct: inp.convectivePct ?? 0, issues, etaIterations: iterations,
   };
 }
 
@@ -388,6 +429,8 @@ export function describeAt(cs: CrossSection, i: number, altFt: number): string[]
   if (timeMode && s.wind10Kt !== undefined) lines.push(`10 m wind: ${String(Math.round(s.wind10Dir ?? 0)).padStart(3, '0')}° / ${s.wind10Kt.toFixed(0)} kt${s.gust10Kt !== undefined ? `, gusts ${s.gust10Kt.toFixed(0)} kt` : ''}`);
   lines.push(`Surface: T ${fx(s.t2)} °C, Td ${fx(s.td2)} °C · LCL ≈ ${s.lclAmslFt === undefined ? '–' : s.lclAmslFt.toFixed(0)} ft AMSL`);
   lines.push(`0 °C: column ${s.zeroCFt === undefined ? '–' : s.zeroCFt.toFixed(0)} ft${s.zeroCFt === undefined ? '' : ` (${(s.zeroCFt - s.terrainM * FT_PER_M).toFixed(0)} ft above terrain, ${(s.zeroCFt - s.terrainMaxM * FT_PER_M).toFixed(0)} ft above the highest terrain within 5 NM)`} · model freezing level ${s.fzlFt === undefined ? 'n/a' : s.fzlFt.toFixed(0)} ft`);
+  const stop = cs.stops?.find((st) => cs.samples[st.index] === s);
+  if (stop) lines.push(`STOP at ${stop.name}: arrive ${fmtUtc(stop.arrMs)}, leave ${fmtUtc(stop.depMs)} (${stop.groundMin.toFixed(0)} min on the ground, field ${stop.elevFt.toFixed(0)} ft)`);
   if (!timeMode) lines.push(`Planned: ${s.plannedAltFt.toFixed(0)} ft · ${s.tailKt === undefined ? '–' : (s.tailKt >= 0 ? 'tailwind ' : 'headwind ') + Math.abs(s.tailKt).toFixed(0)} kt · GS ${fx(s.gsKt, 0)} kt`);
   lines.push(`Precip ${fx(s.col.single.precip)} mm/h · ${s.wx.label || 'no significant weather'} · CAPE ${fx(s.col.single.cape, 0)} J/kg${s.fz === 'model' ? ' · FREEZING PRECIPITATION in the model weather code' : s.fz === 'risk' ? ' · FZRA risk: precipitation with a warm layer above sub-zero air' : ''}`);
   return lines;

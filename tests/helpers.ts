@@ -43,7 +43,7 @@ import { DEFAULT_CLOUD } from '../src/met/cloud';
 import { computeCrossSection, type CrossSection } from '../src/met/crosssection';
 
 /** Cross-section on synthetic data for a route text. */
-export function makeCrossSection(route: string, data: ModelData, depOffsetH = 1, terrainM = 0, cruiseFt = 3500, convectivePct = 0): CrossSection {
+export function makeCrossSection(route: string, data: ModelData, depOffsetH = 1, terrainM = 0, cruiseFt = 3500, convectivePct = 0, groundMin = 0): CrossSection {
   const wps = parseRoute(route);
   const total = cumulativeNM(wps).at(-1)!;
   const n = Math.max(1, Math.ceil(total / (10 / 1.852)));
@@ -53,6 +53,6 @@ export function makeCrossSection(route: string, data: ModelData, depOffsetH = 1,
     waypoints: wps, samples, terrainM: samples.map(() => terrainM), fetchDistances: fd,
     data: { ...data, points: fd.map((_, k) => data.points[k % data.points.length]) },
     depMs: data.times[0] + depOffsetH * 3600e3, aircraft: { tasKt: 100, climbFpm: 650, descentFpm: 500, ceilingFt: 13000 },
-    cruiseFt, cloud: DEFAULT_CLOUD, yMaxFt: 12000, rowFt: 250, convectivePct,
+    cruiseFt, cloud: DEFAULT_CLOUD, yMaxFt: 12000, rowFt: 250, convectivePct, groundMin,
   });
 }

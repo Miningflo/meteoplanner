@@ -209,6 +209,7 @@ export function drawMeteogram(ctx: CanvasRenderingContext2D, W: number, H: numbe
   marksIn(y, y + ROWS.vis);
   // mark labels
   ctx.fillStyle = '#c2185b'; ctx.font = 'bold 10px system-ui, sans-serif'; ctx.textAlign = 'center';
-  for (const m of opt.marks) if (m.ms >= mg.startMs && m.ms <= mg.endMs) ctx.fillText(m.label, X(m.ms), 63);
+  // two marks (arrival / departure at a stop) sit close together: arrival to the left of its line, departure to the right
+  opt.marks.forEach((m, k) => { if (m.ms < mg.startMs || m.ms > mg.endMs) return; ctx.textAlign = opt.marks.length === 2 ? (k === 0 ? 'right' : 'left') : 'center'; ctx.fillText(m.label, X(m.ms) + (opt.marks.length === 2 ? (k === 0 ? -3 : 3) : 0), 63); });
   ctx.restore();
 }
