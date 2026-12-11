@@ -22,6 +22,10 @@ export interface AgreementSeries {
   /** along-track component at the cruise altitude, kt (+ = tailwind) */
   tailKt: (number | null)[];
   terrainFt: number[];
+  /** temperature at the cruise / reference altitude, °C */
+  tempC: (number | null)[];
+  /** x axis: NM along a route, or hours after the start in time mode (one airport) */
+  xUnit: 'NM' | 'h';
   /** highest height the model has data for in every column, ft AMSL (above this the model says nothing) */
   topDataFt: number;
   cloudMode: string;
@@ -32,17 +36,19 @@ export function summarizeForAgreement(cs: CrossSection, model: ModelId): Agreeme
   const S = cs.samples;
   const cloudBaseFt = S.map((s) => { const k = s.inCloud.findIndex((c) => c); return k < 0 ? null : cs.altitudes[k]; });
   const freezingFt = S.map((s) => (s.invalid || s.zeroCFt === undefined ? null : s.zeroCFt));
-  const windKt: (number | null)[] = [], tailKt: (number | null)[] = [];
+  const windKt: (number | null)[] = [], tailKt: (number | null)[] = [], tempC: (number | null)[] = [];
+  const timeMode = cs.mode === 'time';
   for (const s of S) {
+    tempC.push(s.invalid ? null : sampleField(s.col.nodes, z, 'T')?.value ?? null);
     const u = s.invalid ? undefined : sampleField(s.col.nodes, z, 'u', true), v = s.invalid ? undefined : sampleField(s.col.nodes, z, 'v', true);
     if (!u || !v) { windKt.push(null); tailKt.push(null); continue; }
     windKt.push(Math.hypot(u.value, v.value));
-    tailKt.push(trackComponents(u.value, v.value, s.trackDeg).along);
+    tailKt.push(timeMode ? null : trackComponents(u.value, v.value, s.trackDeg).along);
   }
   const tops = S.map((s) => Math.max(...s.col.nodes.filter((n) => Number.isFinite(n.z)).map((n) => n.z)) * FT_PER_M);
   return {
     model, label: cs.modelLabel, runInitMs: cs.runInitMs, depMs: cs.depMs, arrMs: cs.arrMs,
-    d: S.map((s) => s.d), cloudBaseFt, freezingFt, windKt, tailKt, terrainFt: S.map((s) => s.terrainM * FT_PER_M),
+    d: S.map((s) => s.d), cloudBaseFt, freezingFt, windKt, tailKt, tempC, xUnit: timeMode ? 'h' : 'NM', terrainFt: S.map((s) => s.terrainM * FT_PER_M),
     topDataFt: Math.min(...tops),
     cloudMode: cs.cloud.mode === 'model' ? `model cover ≥ ${cs.cloud.modelThreshold} %` : `RH-derived (eff. RH ≥ ${cs.cloud.rhThreshold} %)`,
   };

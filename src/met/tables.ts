@@ -3,6 +3,7 @@ import { M_PER_FT } from '../geo/greatcircle';
 import { sampleField } from './column';
 import type { CrossSection } from './crosssection';
 import { spdDirFromUV } from './interp';
+import { fmtUtc } from '../time';
 
 export const TABLE_ALTS_FT = [1000, 2000, 5000, 10000];
 
@@ -23,14 +24,30 @@ export interface TableRow {
   cells: TableCell[];
 }
 
-/** Rows: departure, every waypoint, destination, plus the sample nearest the midpoint of the route. */
+const two = (n: number) => String(n).padStart(2, '0');
+/** "11/12 19:10Z" */
+const dayTime = (ms: number) => { const d = new Date(ms); return `${two(d.getUTCDate())}/${two(d.getUTCMonth() + 1)} ${fmtUtc(ms)}`; };
+
+/**
+ * Route mode: departure, every waypoint, destination, plus the sample nearest the midpoint of the route.
+ * Time mode (one airport): one row every 3 hours from the start.
+ */
 export function windTempTable(cs: CrossSection, altsFt: number[] = TABLE_ALTS_FT): TableRow[] {
   const S = cs.samples;
   const idx = new Map<number, string>();
+  if (cs.mode === 'time') {
+    S.forEach((s, i) => { if (Math.abs(s.d / 3 - Math.round(s.d / 3)) < 1e-9) idx.set(i, dayTime(s.etaMs)); });
+    return buildRows(cs, idx, altsFt);
+  }
   S.forEach((s, i) => { if (s.waypoint !== undefined) idx.set(i, cs.waypoints[s.waypoint]?.name ?? `WP${s.waypoint}`); });
   let mid = 1, best = Infinity;
   S.forEach((s, i) => { if (!idx.has(i)) { const e = Math.abs(s.d - cs.totalNM / 2); if (e < best) { best = e; mid = i; } } });
   if (best < Infinity) idx.set(mid, 'MID');
+  return buildRows(cs, idx, altsFt);
+}
+
+function buildRows(cs: CrossSection, idx: Map<number, string>, altsFt: number[]): TableRow[] {
+  const S = cs.samples;
   return [...idx.entries()].sort((a, b) => a[0] - b[0]).map(([i, label]) => {
     const s = S[i];
     const cells: TableCell[] = altsFt.map((ft) => {

@@ -1,6 +1,6 @@
 # Validation
 
-Automated checks (`npm test`, 122 tests) cover the maths: great-circle sampling, ETA/wind iteration, time interpolation,
+Automated checks (`npm test`, 134 tests) cover the maths: great-circle sampling, ETA/wind iteration, time interpolation,
 ln p interpolation, ISA flight-level pressures, head/tailwind, terrain masking, LCL, cloud rules, sanity checks, time zones,
 Phase 2: wind/temp table, pressure-at-height, Skew-T maths, runway components and 15-minute/hourly merging, METAR/TAF decoding on saved **real** aviationweather.gov data, and the Worker handler. Plus a **golden snapshot** (`tests/__snapshots__`) of the computed cross-section data for a saved ICON-D2 response
 (`tests/fixtures/icon-d2-ebzw-ebaw.json`, run 2026-12-11 15:00Z). If a snapshot changes, check that the change is intended before updating it.
@@ -104,3 +104,10 @@ Found and fixed while building Phase 3:
 * The scheduled job's data is only as fresh as the last run: the panel shows the snapshot's age; compare one report with aviationweather.gov directly to see the delay (snapshot age + report age).
 * After the first deployment check the *Actions* tab: scheduled runs should appear about every 20 minutes (they can be late, and GitHub disables scheduled workflows in a public repository after 60 days without activity — I did not verify that rule in this session; re-enable from the Actions tab if the data stops).
 * Found on real data: `VCSH` was decoded as "showers of in the vicinity" → fixed.
+
+## Station mode (one airport)
+
+* Compare the time section with the **meteogram** of the same airport (same model, same run): the surface wind strip must match the meteogram's wind, and the cloud arriving in the section should coincide with the meteogram's low/mid cloud rows.
+* Compare the 0 °C line and cloud base at one time with the **Skew-T** for that time, and with an actual **METAR/TAF** over the first hours: the model starts at its run time, so check the first columns against the latest METAR and the later ones against the TAF.
+* The section is the model *at one grid point*: showers, fog and local effects smaller than the grid (2 km for ICON-D2) are not resolved — the model-agreement view shows how much the models disagree about timing.
+* Found while building it: an epsilon in the wrong place dropped the last column of a section whose span was an exact multiple of the step; a CSS rule (`label { display: flex }`) overrode the `hidden` attribute so the Span selector stayed visible in route mode — both fixed and covered.

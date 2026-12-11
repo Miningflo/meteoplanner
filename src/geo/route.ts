@@ -1,4 +1,4 @@
-// Route text -> waypoints. Tokens: ICAO code or "lat,lon" (decimal degrees), separated by whitespace / ">" / "→".
+// Route text -> waypoints (one point = station mode: the weather evolution over that airport). Tokens: ICAO code or "lat,lon" (decimal degrees), separated by whitespace / ">" / "→".
 import { findAirport } from '../data/airports';
 
 export interface Waypoint { name: string; lat: number; lon: number; elevFt?: number; icao?: string }
@@ -24,7 +24,7 @@ export function parseRoute(text: string): Waypoint[] {
     }
     throw new RouteParseError(`cannot read "${tok}" — use an ICAO code or lat,lon`);
   }
-  if (wps.length < 2) throw new RouteParseError('enter at least a departure and a destination');
+  if (wps.length < 1) throw new RouteParseError('enter an airport (one = weather over that airport) or a route (departure … destination)');
   return wps;
 }
 

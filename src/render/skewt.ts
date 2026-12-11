@@ -10,6 +10,8 @@ export interface SoundingInput {
   col: Column;
   groundM: number;
   plannedFt: number;
+  /** word for the altitude mark: 'planned' on a route, 'reference' over one airport */
+  plannedLabel?: string;
 }
 
 const C = { text: '#1c2733', axis: '#5b6b7b', grid: '#d6dde5', iso: '#c9d4df', zero: '#0b6bcb', dry: '#e2c9a8', T: '#c62828', Td: '#2e7d32', planned: '#c2185b', lcl: '#7b1fa2', ground: '#8a7a62' };
@@ -66,7 +68,7 @@ export function drawSkewT(ctx: CanvasRenderingContext2D, W: number, H: number, i
     const lx = right ? x1 - dx : x0 + dx; ctx.textAlign = right ? 'right' : 'left';
     ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.strokeText(label, lx, y - 3); ctx.fillText(label, lx, y - 3); ctx.textAlign = 'left';
   };
-  hline(marks.plannedP, C.planned, [8, 4], `planned ${marks.plannedFt.toFixed(0)} ft`);
+  hline(marks.plannedP, C.planned, [8, 4], `${inp.plannedLabel ?? 'planned'} ${marks.plannedFt.toFixed(0)} ft`);
   hline(marks.zeroP, C.zero, [2, 3], `0 °C ${marks.zeroFt === undefined ? '' : marks.zeroFt.toFixed(0) + ' ft'}`, 4, true);
   hline(marks.lclP, C.lcl, [5, 3], `LCL ≈ ${marks.lclFtAmsl === undefined ? '' : marks.lclFtAmsl.toFixed(0) + ' ft'}`, w * 0.22);
 

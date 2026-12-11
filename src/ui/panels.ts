@@ -22,9 +22,14 @@ export function renderTable(el: HTMLElement, cs: CrossSection | null) {
   if (!cs) { el.innerHTML = '<p class="note">No cross-section yet.</p>'; return; }
   const rows = windTempTable(cs);
   const head = TABLE_ALTS_FT.map((a) => `<th>${a.toLocaleString('en-GB')} ft</th>`).join('');
-  const body = rows.map((r) => `<tr><th>${esc(r.label)}</th><td>${r.d.toFixed(0)} NM</td><td>${fmtUtc(r.etaMs)} (${fmtLocal(r.etaMs)} LT)</td>${r.cells.map((c) => `<td class="${c.missing ? 'miss' : ''}">${esc(formatCell(c))}</td>`).join('')}</tr>`).join('');
-  el.innerHTML = `<table class="gamet"><thead><tr><th>Point</th><th>Dist.</th><th>ETA</th>${head}</tr></thead><tbody>${body}</tbody></table>
-    <p class="note">Wind true direction/speed in kt, temperature in °C, at heights AMSL, for the ETA at each point. ${esc(cs.modelLabel)}, run ${fmtUtcDateTime(cs.runInitMs)}; interpolated in time and along the route like the cross-section. A model-derived approximation of GAMET section II — the official GAMET is a forecaster's product.</p>`;
+  const timeMode = cs.mode === 'time';
+  const cells = (r: (typeof rows)[number]) => r.cells.map((c) => `<td class="${c.missing ? 'miss' : ''}">${esc(formatCell(c))}</td>`).join('');
+  const body = timeMode
+    ? rows.map((r) => `<tr><th>${esc(r.label)}</th><td>${fmtLocal(r.etaMs)} LT</td>${cells(r)}</tr>`).join('')
+    : rows.map((r) => `<tr><th>${esc(r.label)}</th><td>${r.d.toFixed(0)} NM</td><td>${fmtUtc(r.etaMs)} (${fmtLocal(r.etaMs)} LT)</td>${cells(r)}</tr>`).join('');
+  const lead = timeMode ? '<th>Time (UTC)</th><th>Local</th>' : '<th>Point</th><th>Dist.</th><th>ETA</th>';
+  el.innerHTML = `<table class="gamet"><thead><tr>${lead}${head}</tr></thead><tbody>${body}</tbody></table>
+    <p class="note">Wind true direction/speed in kt, temperature in °C, at heights AMSL, ${timeMode ? `over ${esc(cs.waypoints[0].name)}, every 3 hours` : 'for the ETA at each point'}. ${esc(cs.modelLabel)}, run ${fmtUtcDateTime(cs.runInitMs)}; ${timeMode ? 'interpolated linearly in time between forecast hours.' : 'interpolated in time and along the route like the cross-section.'} A model-derived approximation of GAMET section II — the official GAMET is a forecaster's product.</p>`;
 }
 
 export interface StationResult { icao: string; name: string; lat: number; lon: number; metar?: AwcMetar; taf?: AwcTaf }

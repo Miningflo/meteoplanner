@@ -130,6 +130,7 @@ export function drawChart(ctx: CanvasRenderingContext2D, W: number, H: number, c
   const xOfD = (d: number) => x0 + (d / cs.totalNM) * (x1 - x0);
   const yOfFt = (ft: number) => y1 - (ft / cs.yMaxFt) * (y1 - y0);
   const S = cs.samples, n = S.length;
+  const timeMode = cs.mode === 'time';   // one airport: x = time instead of distance
   const sx = S.map((s) => xOfD(s.d));
   const geo: Geometry = { W, H, x0, x1, y0, y1, xOfD, yOfFt, sampleX: sx };
   const colMid = (i: number): [number, number] => [i === 0 ? x0 : (sx[i - 1] + sx[i]) / 2, i === n - 1 ? x1 : (sx[i] + sx[i + 1]) / 2];
@@ -137,9 +138,9 @@ export function drawChart(ctx: CanvasRenderingContext2D, W: number, H: number, c
   // ---- header: model, run, valid times on every chart ----
   ctx.fillStyle = P.text; ctx.font = 'bold 12px system-ui, sans-serif';
   const cloudTxt = cs.cloud.mode === 'model' ? `cloud: model cover ≥ ${cs.cloud.modelThreshold} %` : `cloud: RH-derived (eff. RH ≥ ${cs.cloud.rhThreshold} %)`;
-  ctx.fillText(`${cs.modelLabel} · run ${fmtUtcDateTime(cs.runInitMs)} · valid ${fmtUtc(cs.validFromMs)}–${fmtUtc(cs.validToMs)} · dep ${fmtUtc(cs.depMs)} (${fmtLocal(cs.depMs)} LT)`, 6, 14);
+  ctx.fillText(`${cs.modelLabel} · run ${fmtUtcDateTime(cs.runInitMs)} · valid ${fmtUtc(cs.validFromMs)}–${fmtUtc(cs.validToMs)} · ${timeMode ? 'from' : 'dep'} ${fmtUtc(cs.depMs)} (${fmtLocal(cs.depMs)} LT)`, 6, 14);
   ctx.font = '11px system-ui, sans-serif'; ctx.fillStyle = P.axis;
-  ctx.fillText(`${cs.totalNM.toFixed(0)} NM · cruise ${cs.cruiseFt.toFixed(0)} ft · ${cloudTxt}`, 6, 28);
+  ctx.fillText(timeMode ? `weather over ${cs.waypoints[0].name} for ${cs.totalNM.toFixed(0)} h · reference altitude ${cs.cruiseFt.toFixed(0)} ft · ${cloudTxt}` : `${cs.totalNM.toFixed(0)} NM · cruise ${cs.cruiseFt.toFixed(0)} ft · ${cloudTxt}`, 6, 28);
 
   // ---- time axis (top) ----
   const etaAtD = (d: number): number => {
@@ -148,12 +149,31 @@ export function drawChart(ctx: CanvasRenderingContext2D, W: number, H: number, c
   };
   const steps = [5, 10, 20, 25, 50, 100, 200];
   const step = steps.find((s) => ((x1 - x0) * s) / cs.totalNM >= 78) ?? 200;
+  const hSteps = [1, 2, 3, 6, 12, 24];
+  const stepH = hSteps.find((s) => ((x1 - x0) * s) / Math.max(1, cs.totalNM) >= 74) ?? 24;
   ctx.fillStyle = P.text; ctx.textAlign = 'center';
-  for (let d = 0; d <= cs.totalNM + 1e-6; d += step) {
-    const x = xOfD(d), e = etaAtD(d);
-    ctx.fillStyle = P.axis; ctx.fillRect(x - 0.5, y0 - 6, 1, 6);
-    ctx.fillStyle = P.text; ctx.fillText(fmtUtc(e), x, y0 - 25);
-    ctx.fillStyle = P.axis; ctx.fillText(`${fmtLocal(e)} LT`, x, y0 - 11);
+  if (timeMode) {
+    // ticks at clock times (UTC multiples of stepH), dates at 00:00 UTC
+    const ms = stepH * 3600e3;
+    for (let t = Math.ceil(cs.depMs / ms) * ms; t <= cs.arrMs + 1; t += ms) {
+      const x = xOfD((t - cs.depMs) / 3600e3);
+      ctx.fillStyle = P.axis; ctx.fillRect(x - 0.5, y0 - 6, 1, 6);
+      ctx.fillStyle = P.text; ctx.fillText(fmtUtc(t), x, y0 - 25);
+      ctx.fillStyle = P.axis; ctx.fillText(`${fmtLocal(t)} LT`, x, y0 - 11);
+      if (new Date(t).getUTCHours() === 0) {
+        ctx.fillStyle = P.text; ctx.font = 'bold 11px system-ui, sans-serif';
+        ctx.fillText(new Date(t).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }), x, y0 - 42);
+        ctx.font = '11px system-ui, sans-serif';
+        ctx.strokeStyle = 'rgba(28,39,51,0.35)'; ctx.lineWidth = 1; ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.moveTo(Math.round(x) + 0.5, y0); ctx.lineTo(Math.round(x) + 0.5, y1); ctx.stroke(); ctx.setLineDash([]);
+      }
+    }
+  } else {
+    for (let d = 0; d <= cs.totalNM + 1e-6; d += step) {
+      const x = xOfD(d), e = etaAtD(d);
+      ctx.fillStyle = P.axis; ctx.fillRect(x - 0.5, y0 - 6, 1, 6);
+      ctx.fillStyle = P.text; ctx.fillText(fmtUtc(e), x, y0 - 25);
+      ctx.fillStyle = P.axis; ctx.fillText(`${fmtLocal(e)} LT`, x, y0 - 11);
+    }
   }
   ctx.textAlign = 'left';
   cs.waypoints.forEach((w, k) => {
@@ -339,7 +359,7 @@ export function drawChart(ctx: CanvasRenderingContext2D, W: number, H: number, c
     ctx.textAlign = 'left';
   }
   // ---- planned flight path ----
-  if (layers.path) {
+  if (layers.path && !timeMode) {
     for (const pass of hc ? [0, 1] : [1]) {   // high contrast: white halo under the path so it stands out from the hatching
       ctx.strokeStyle = pass === 0 ? '#fff' : P.path; ctx.lineWidth = pass === 0 ? 7 : hc ? 3.4 : 2.6; ctx.lineJoin = 'round'; ctx.beginPath();
       cs.path.forEach((p, i) => { const x = xOfD(p.d), y = yOfFt(p.altFt); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
@@ -367,7 +387,7 @@ export function drawChart(ctx: CanvasRenderingContext2D, W: number, H: number, c
 
   // ---- waypoint verticals, field elevations ----
   ctx.strokeStyle = 'rgba(28,39,51,0.45)'; ctx.lineWidth = 1; ctx.setLineDash([3, 4]);
-  cs.waypointDistances.forEach((d) => { const x = Math.round(xOfD(d)) + 0.5; ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, H - 6); ctx.stroke(); });
+  if (!timeMode) cs.waypointDistances.forEach((d) => { const x = Math.round(xOfD(d)) + 0.5; ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, H - 6); ctx.stroke(); });
   ctx.setLineDash([]);
   ctx.fillStyle = P.terrainLine;
   cs.waypoints.forEach((w, k) => {
@@ -394,11 +414,36 @@ export function drawChart(ctx: CanvasRenderingContext2D, W: number, H: number, c
   ctx.strokeStyle = P.axis; ctx.lineWidth = 1; ctx.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0, y1 - y0);
   // distance axis
   ctx.fillStyle = P.axis; ctx.textAlign = 'center';
-  for (let d = 0; d <= cs.totalNM + 1e-6; d += step) ctx.fillText(`${d.toFixed(0)}`, xOfD(d), y1 + 13);
-  ctx.textAlign = 'right'; ctx.fillText('NM', x0 - 6, y1 + 13); ctx.textAlign = 'left';
+  if (timeMode) for (let d = 0; d <= cs.totalNM + 1e-6; d += stepH) ctx.fillText(`+${d.toFixed(0)}h`, xOfD(d), y1 + 13);
+  else for (let d = 0; d <= cs.totalNM + 1e-6; d += step) ctx.fillText(`${d.toFixed(0)}`, xOfD(d), y1 + 13);
+  ctx.textAlign = 'right'; if (!timeMode) ctx.fillText('NM', x0 - 6, y1 + 13); ctx.textAlign = 'left';
 
   // ---- strip 1: along-track wind at the planned altitude ----
   const sy0 = y1 + 24, sh = 66;
+  if (timeMode) {
+    // surface wind over the airport: speed as bars, gusts as a dashed line (kt)
+    const wmax = Math.max(15, Math.ceil(Math.max(...S.map((s) => Math.max(s.wind10Kt ?? 0, s.gust10Kt ?? 0))) / 5) * 5);
+    const yb = sy0 + sh - 3, hh = sh - 14;
+    ctx.strokeStyle = P.grid; ctx.strokeRect(x0 + 0.5, sy0 + 0.5, x1 - x0, sh);
+    ctx.fillStyle = P.axis; ctx.textAlign = 'right'; ctx.fillText(`${wmax}`, x0 - 5, sy0 + 12); ctx.fillText('0', x0 - 5, yb + 3); ctx.textAlign = 'left';
+    if (layers.wind) {
+      const bw = Math.max(2, Math.min(18, pxPerCol * 0.8));
+      S.forEach((s, i) => {
+        if (s.wind10Kt === undefined) return;
+        const h = (s.wind10Kt / wmax) * hh, bx = sx[i] - bw / 2, by = yb - h;
+        if (HP) { ctx.fillStyle = HP.h2; ctx.fillRect(bx, by, bw, h); ctx.strokeStyle = '#000'; ctx.lineWidth = 1; ctx.strokeRect(bx + 0.5, by + 0.5, Math.max(0, bw - 1), Math.max(0, h - 1)); }
+        else { ctx.fillStyle = '#5b8fd1'; ctx.fillRect(bx, by, bw, h); }
+        if (i % every === 0) { ctx.fillStyle = P.text; ctx.textAlign = 'center'; ctx.fillText(`${Math.round(s.wind10Kt)}`, sx[i], by - 3); ctx.textAlign = 'left'; }
+      });
+      ctx.strokeStyle = hc ? '#000' : '#0b4f9c'; ctx.lineWidth = 1.6; ctx.setLineDash([5, 3]); ctx.beginPath();
+      let started = false;
+      S.forEach((s, i) => { if (s.gust10Kt === undefined) { started = false; return; } const y = yb - (s.gust10Kt / wmax) * hh; if (started) ctx.lineTo(sx[i], y); else { ctx.moveTo(sx[i], y); started = true; } });
+      ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = P.text; ctx.font = 'bold 10px system-ui, sans-serif';
+      ctx.fillText('Surface wind (10 m): speed (bars) and gusts (dashed), kt', x0, sy0 - 5);
+      ctx.font = '11px system-ui, sans-serif';
+    }
+  } else {
   const vmax = Math.max(20, Math.ceil(Math.max(...S.map((s) => Math.abs(s.tailKt ?? 0))) / 10) * 10);
   const yz = sy0 + sh / 2;
   ctx.strokeStyle = P.grid; ctx.strokeRect(x0 + 0.5, sy0 + 0.5, x1 - x0, sh);
@@ -425,6 +470,8 @@ export function drawChart(ctx: CanvasRenderingContext2D, W: number, H: number, c
     ctx.fillStyle = P.text; ctx.font = 'bold 10px system-ui, sans-serif';
     ctx.fillText('Along-track wind at planned altitude, kt  (above the line = tailwind, below = headwind)', x0, sy0 - 5);
     ctx.font = '11px system-ui, sans-serif';
+  }
+
   }
 
   // ---- strip 2: precipitation, CAPE, convection flag ----

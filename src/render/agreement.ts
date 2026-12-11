@@ -35,7 +35,8 @@ export function drawAgreement(ctx: CanvasRenderingContext2D, W: number, H: numbe
   const hc = !!opt.highContrast;
   const ink = '#1c2733', axis = hc ? '#000' : '#5b6b7b', grid = hc ? '#bbb' : '#e1e7ee';
   ctx.font = 'bold 12px system-ui, sans-serif'; ctx.fillStyle = ink;
-  ctx.fillText(`Model agreement · dep ${fmtUtc(opt.depMs)} (${fmtLocal(opt.depMs)} LT) · cruise ${opt.cruiseFt.toFixed(0)} ft · cloud: ${series[0]?.cloudMode ?? ''}`, 6, 15);
+  const timeMode = series[0]?.xUnit === 'h';
+  ctx.fillText(`Model agreement · ${timeMode ? 'start' : 'dep'} ${fmtUtc(opt.depMs)} (${fmtLocal(opt.depMs)} LT) · ${timeMode ? 'reference altitude' : 'cruise'} ${opt.cruiseFt.toFixed(0)} ft · cloud: ${series[0]?.cloudMode ?? ''}`, 6, 15);
   ctx.font = '11px system-ui, sans-serif'; ctx.fillStyle = axis;
   ctx.fillText('Disagreement between models is information: where the lines separate, treat the forecast as uncertain.', 6, 30);
 
@@ -62,10 +63,13 @@ export function drawAgreement(ctx: CanvasRenderingContext2D, W: number, H: numbe
       note: (all) => { const sp = spreadOf(all); return `${sp.mean === null ? 'one model only' : `mean spread ${Math.round(sp.mean / 50) * 50} ft (max ${Math.round((sp.max ?? 0) / 50) * 50})`} · cloud vs clear disagree at ${cloudDis.disagree} of ${cloudDis.samples} points`; } },
     { title: 'Freezing level (0 °C)', unit: 'ft AMSL', get: (s) => s.freezingFt, lo: 0, hi: opt.yMaxFt, step: 2000, terrain: true, marks: [opt.cruiseFt],
       note: (all) => { const sp = spreadOf(all); return sp.mean === null ? 'one model only' : `mean spread ${Math.round(sp.mean / 50) * 50} ft (max ${Math.round((sp.max ?? 0) / 50) * 50})`; } },
-    { title: 'Wind speed at cruise altitude', unit: 'kt', get: (s) => s.windKt, lo: 0, hi: 0, step: 10,
+    { title: `Wind speed at ${timeMode ? 'reference' : 'cruise'} altitude`, unit: 'kt', get: (s) => s.windKt, lo: 0, hi: 0, step: 10,
       note: (all) => { const sp = spreadOf(all); return sp.mean === null ? 'one model only' : `mean spread ${sp.mean.toFixed(1)} kt (max ${(sp.max ?? 0).toFixed(1)})`; } },
-    { title: 'Along-track wind at cruise altitude', unit: 'kt, + tail / − head', get: (s) => s.tailKt, lo: 0, hi: 0, step: 10,
-      note: (all) => { const sp = spreadOf(all); return sp.mean === null ? 'one model only' : `mean spread ${sp.mean.toFixed(1)} kt (max ${(sp.max ?? 0).toFixed(1)})`; } },
+    timeMode
+      ? { title: 'Temperature at reference altitude', unit: '°C', get: (s) => s.tempC, lo: 0, hi: 0, step: 5,
+          note: (all) => { const sp = spreadOf(all); return sp.mean === null ? 'one model only' : `mean spread ${sp.mean.toFixed(1)} °C (max ${(sp.max ?? 0).toFixed(1)})`; } }
+      : { title: 'Along-track wind at cruise altitude', unit: 'kt, + tail / − head', get: (s) => s.tailKt, lo: 0, hi: 0, step: 10,
+          note: (all) => { const sp = spreadOf(all); return sp.mean === null ? 'one model only' : `mean spread ${sp.mean.toFixed(1)} kt (max ${(sp.max ?? 0).toFixed(1)})`; } },
   ];
 
   for (const [pi, p] of panels.entries()) {
@@ -78,7 +82,8 @@ export function drawAgreement(ctx: CanvasRenderingContext2D, W: number, H: numbe
       lo = pi === 0 ? 0 : Math.max(0, Math.floor((mn - pad) / 500) * 500);
       hi = Math.min(opt.yMaxFt, Math.max(pi === 0 ? 4000 : lo + 1000, Math.ceil((mx + pad) / 500) * 500));
     }
-    if (pi >= 2) { lo = Math.min(0, Math.floor(Math.min(0, ...vals) / 10) * 10); hi = Math.max(lo + 20, Math.ceil(Math.max(10, ...vals) / 10) * 10); if (pi === 3) lo = Math.min(lo, -10); }
+    if (pi === 2 || (pi === 3 && !timeMode)) { lo = Math.min(0, Math.floor(Math.min(0, ...vals) / 10) * 10); hi = Math.max(lo + 20, Math.ceil(Math.max(10, ...vals) / 10) * 10); if (pi === 3) lo = Math.min(lo, -10); }
+    if (pi === 3 && timeMode && vals.length) { lo = Math.floor((Math.min(...vals) - 2) / 5) * 5; hi = Math.max(lo + 10, Math.ceil((Math.max(...vals) + 2) / 5) * 5); }
     const Y = (v: number) => y + PH - ((v - lo) / (hi - lo)) * PH;
     ctx.font = 'bold 11px system-ui, sans-serif'; ctx.fillStyle = ink; ctx.fillText(p.title, x0, y - 8);
     const tw = ctx.measureText(p.title).width; ctx.font = '10px system-ui, sans-serif'; ctx.fillStyle = axis; ctx.fillText(p.unit, x0 + tw + 6, y - 8);
@@ -86,9 +91,9 @@ export function drawAgreement(ctx: CanvasRenderingContext2D, W: number, H: numbe
     // grid + y labels
     ctx.strokeStyle = grid; ctx.lineWidth = 1; ctx.fillStyle = axis; ctx.textAlign = 'right'; ctx.font = '10px system-ui, sans-serif';
     const step = pi < 2 ? ([250, 500, 1000, 2000].find((x) => (hi - lo) / x <= 6) ?? 2000) : (hi - lo) > 60 ? 20 : 10;
-    for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) { ctx.beginPath(); ctx.moveTo(x0, Math.round(Y(v)) + 0.5); ctx.lineTo(x1, Math.round(Y(v)) + 0.5); ctx.stroke(); ctx.fillText(v.toLocaleString('en-GB'), x0 - 4, Y(v) + 3); }
+    for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) { ctx.beginPath(); ctx.moveTo(x0, Math.round(Y(v)) + 0.5); ctx.lineTo(x1, Math.round(Y(v)) + 0.5); ctx.stroke(); ctx.fillText((v || 0).toLocaleString('en-GB'), x0 - 4, Y(v) + 3); }
     ctx.textAlign = 'left';
-    if (pi === 3) { ctx.strokeStyle = axis; ctx.beginPath(); ctx.moveTo(x0, Y(0)); ctx.lineTo(x1, Y(0)); ctx.stroke(); }
+    if (pi === 3 && lo <= 0 && hi >= 0) { ctx.strokeStyle = axis; ctx.beginPath(); ctx.moveTo(x0, Y(0)); ctx.lineTo(x1, Y(0)); ctx.stroke(); }
     ctx.strokeStyle = axis; ctx.strokeRect(x0 + 0.5, y + 0.5, x1 - x0, PH);
     ctx.save(); ctx.beginPath(); ctx.rect(x0, y, x1 - x0, PH); ctx.clip();
     // terrain under the track (of the first model: identical for all)
@@ -116,8 +121,8 @@ export function drawAgreement(ctx: CanvasRenderingContext2D, W: number, H: numbe
   }
   // distance axis
   ctx.fillStyle = axis; ctx.font = '10px system-ui, sans-serif'; ctx.textAlign = 'center';
-  const stepNM = [5, 10, 20, 25, 50, 100].find((s) => ((x1 - x0) * s) / total >= 60) ?? 100;
-  for (let d = 0; d <= total + 1e-6; d += stepNM) ctx.fillText(`${d.toFixed(0)}`, X(d), H - 2);
-  ctx.textAlign = 'right'; ctx.fillText('NM', x0 - 6, H - 2); ctx.textAlign = 'left';
+  const stepNM = (timeMode ? [1, 2, 3, 6, 12, 24] : [5, 10, 20, 25, 50, 100]).find((s) => ((x1 - x0) * s) / total >= 60) ?? 100;
+  for (let d = 0; d <= total + 1e-6; d += stepNM) ctx.fillText(timeMode ? `+${d.toFixed(0)}h` : `${d.toFixed(0)}`, X(d), H - 2);
+  ctx.textAlign = 'right'; if (!timeMode) ctx.fillText('NM', x0 - 6, H - 2); ctx.textAlign = 'left';
   ctx.restore();
 }

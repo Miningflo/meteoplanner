@@ -10,7 +10,7 @@ import { fetchModelData, OpenMeteoError, type ModelData } from './data/openmeteo
 import { corridorPoints, cumulativeNM, pointsAtDistances, sampleRoute, type RoutePoint } from './geo/greatcircle';
 import { parseRoute, routeToText, RouteParseError, type Waypoint } from './geo/route';
 import { DEFAULT_CLOUD, type CloudSettings } from './met/cloud';
-import { computeCrossSection, describeAt, TimeRangeError, type Aircraft, type CrossSection } from './met/crosssection';
+import { computeCrossSection, computeTimeSection, describeAt, TimeRangeError, type Aircraft, type CrossSection } from './met/crosssection';
 import { ChartView, DEFAULT_LAYERS, type LayerKey, type Layers } from './render/chart';
 import { fmtLocalDateTime, fmtUtcDateTime, parseInputValue, tomorrow0900Local, toInputValue, type Zone } from './time';
 import { RouteMap } from './ui/map';
@@ -31,7 +31,7 @@ const STORE = 'meteoplanner.settings.v1';
 interface Settings {
   route: string; model: ModelId; cruise: string; zone: Zone; depMs: number;
   aircraft: Aircraft; cloud: CloudSettings; layers: Layers; sampleKm: number; fetchKm: number; yMax: number;
-  alt: string; crossLimit?: number; workerUrl: string; convPct: number; highContrast: boolean;
+  alt: string; crossLimit?: number; workerUrl: string; convPct: number; highContrast: boolean; spanH: number;
 }
 
 const roundUp5 = (ms: number) => Math.ceil(ms / 300000) * 300000;
@@ -39,7 +39,7 @@ const DEFAULTS: Settings = {
   route: 'EBZW EBAW', model: 'icon_d2', cruise: '3500', zone: 'UTC', depMs: roundUp5(Date.now() + 3600e3),
   aircraft: { tasKt: 100, climbFpm: 650, descentFpm: 500, ceilingFt: 13000 }, // Tecnam P-Mentor
   cloud: DEFAULT_CLOUD, layers: DEFAULT_LAYERS, sampleKm: 5, fetchKm: 10, yMax: 12000,
-  alt: '', convPct: 0, highContrast: false, workerUrl: (import.meta.env.VITE_WORKER_URL as string | undefined) ?? '',
+  alt: '', convPct: 0, highContrast: false, spanH: 36, workerUrl: (import.meta.env.VITE_WORKER_URL as string | undefined) ?? '',
 };
 
 function loadSettings(): Settings {
@@ -61,7 +61,7 @@ const num = (id: string) => $<HTMLInputElement>(id);
 
 for (const id of MODEL_ORDER) modelEl.add(new Option(MODELS[id].label, id));
 
-const LAYER_LABELS: Record<LayerKey, string> = { clouds: 'Clouds', iceIdx: 'Icing index', icing: 'Icing mask (simple)', isotherms: 'Isotherms', isotachs: 'Isotachs (≥ 25 kt)', corridor: 'Terrain ±5 NM', sun: 'Day/night band', sky: 'Sky background', flLines: 'FL lines', barbs: 'Wind barbs', temps: 'Temperatures', lcl: 'LCL estimate', path: 'Flight path', wind: 'Head/tailwind', precip: 'Precip / CAPE' };
+const LAYER_LABELS: Record<LayerKey, string> = { clouds: 'Clouds', iceIdx: 'Icing index', icing: 'Icing mask (simple)', isotherms: 'Isotherms', isotachs: 'Isotachs (≥ 25 kt)', corridor: 'Terrain ±5 NM', sun: 'Day/night band', sky: 'Sky background', flLines: 'FL lines', barbs: 'Wind barbs', temps: 'Temperatures', lcl: 'LCL estimate', path: 'Flight path', wind: 'Wind strip', precip: 'Precip / CAPE' };
 const layersEl = $('layers');
 for (const k of Object.keys(LAYER_LABELS) as LayerKey[]) {
   const l = document.createElement('label'); l.className = 'inline';
@@ -103,6 +103,33 @@ function showDeparture() {
 }
 
 
+// ---- station mode (one airport) vs route mode ---------------------------------------------------------
+const isStation = () => !!loaded && loaded.wps.length === 1;
+
+/** Cross-section (route) or time section (one airport) for one model's data, with the current settings. */
+function runModel(data: ModelData, cruiseFt: number): CrossSection {
+  const L = loaded!;
+  if (L.wps.length === 1) {
+    return computeTimeSection({ point: L.wps[0], terrainM: L.terrain[0], data, startMs: effectiveDepMs(), spanH: S.spanH, refAltFt: cruiseFt, cloud: S.cloud, yMaxFt: S.yMax, rowFt: 250, convectivePct: S.convPct });
+  }
+  return computeCrossSection({
+    waypoints: L.wps, samples: L.samples, terrainM: L.terrain, terrainMaxM: L.terrainMax, fetchDistances: L.fetchD, data,
+    depMs: effectiveDepMs(), aircraft: S.aircraft, cruiseFt, cloud: S.cloud, yMaxFt: S.yMax, rowFt: 250, convectivePct: S.convPct,
+  });
+}
+
+/** Labels and visibility of the controls that only make sense in one of the two modes. */
+function applyModeUi(count: number) {
+  const station = count === 1;
+  $('modeInfo').textContent = station ? 'Station mode: weather evolution over this airport (time on the x axis). Add a second point for a route.' : '';
+  $('cruiseTitle').textContent = station ? 'Reference altitude' : 'Cruise altitude';
+  $('cruiseHint').textContent = station ? 'ft AMSL or FLnnn — for the wind / temperature comparison' : 'ft AMSL or FLnnn';
+  $('depLegend').textContent = station ? 'Start time' : 'Departure';
+  ($('spanWrap') as HTMLElement).hidden = !station;
+  ($('aircraftBox') as HTMLElement).hidden = station;
+  $('soundHint').textContent = station ? 'Skew-T over the airport at the start and 12 hours later' : 'Skew-T at departure and destination, for the ETA at each';
+}
+
 // ---- Phase 2 panels ------------------------------------------------------------------------------
 const tableEl = $('table'), soundEl = $('soundings'), meteoEl = $('meteograms'), meteoStatus = $('meteoStatus'), metarEl = $('metar');
 interface MeteoItem { ref: AirfieldRef; role: 'dep' | 'dest' | 'alt'; fc?: AirfieldForecast; error?: string }
@@ -115,7 +142,8 @@ function refOf(w: Waypoint): AirfieldRef {
 }
 
 function airfieldRefs(wps: Waypoint[]): { ref: AirfieldRef; role: MeteoItem['role'] }[] {
-  const out: { ref: AirfieldRef; role: MeteoItem['role'] }[] = [{ ref: refOf(wps[0]), role: 'dep' }, { ref: refOf(wps[wps.length - 1]), role: 'dest' }];
+  const out: { ref: AirfieldRef; role: MeteoItem['role'] }[] = [{ ref: refOf(wps[0]), role: 'dep' }];
+  if (wps.length > 1) out.push({ ref: refOf(wps[wps.length - 1]), role: 'dest' });
   const alt = S.alt.trim().toUpperCase();
   const a = alt ? findAirport(alt) : undefined;
   if (a && !out.some((o) => o.ref.icao === a.icao)) out.push({ ref: { icao: a.icao, name: a.name, lat: a.lat, lon: a.lon, elevFt: a.elevFt }, role: 'alt' });
@@ -146,7 +174,7 @@ function drawMeteograms() {
     const start = Math.max(times[0], Math.min(nowH, dep) - 3600e3);
     const end = Math.min(times[times.length - 1], Math.max(start + 36 * 3600e3, dep + 12 * 3600e3));
     const mg = buildMeteogram(it.fc, runwayEnds(it.ref.icao), start, end);
-    const marks = it.role === 'dep' ? [{ label: 'dep', ms: dep }] : cs ? [{ label: 'ETA', ms: cs.arrMs }] : [];
+    const marks = it.role === 'dep' ? [{ label: cs?.mode === 'time' ? 'start' : 'dep', ms: dep }] : cs ? [{ label: 'ETA', ms: cs.arrMs }] : [];
     const canvas = document.createElement('canvas'); box.append(canvas);
     const H = meteogramHeight();
     drawMeteogram(fitCanvas(canvas, W, H), W, H, mg, { marks, crossLimitKt: S.crossLimit, highContrast: S.highContrast });
@@ -159,14 +187,16 @@ function drawSoundings() {
   const full = (soundEl.clientWidth || 900);
   const W = full >= 700 ? Math.floor((full - 10) / 2) : full;
   const n = cs.samples.length;
-  [[0, loaded.wps[0].name], [n - 1, loaded.wps[loaded.wps.length - 1].name]].forEach(([idx, name]) => {
+  // route: departure and destination at their ETAs; station: the start and 12 h later
+  const picks: [number, string][] = cs.mode === 'time' ? [[0, `${loaded.wps[0].name} · start`], [Math.min(n - 1, 12), `${loaded.wps[0].name} · +${Math.min(n - 1, 12)} h`]] : [[0, loaded.wps[0].name], [n - 1, loaded.wps[loaded.wps.length - 1].name]];
+  picks.forEach(([idx, name]) => {
     const s = cs!.samples[idx as number];
     const canvas = document.createElement('canvas'); soundEl.append(canvas);
     drawSkewT(fitCanvas(canvas, W, SKEWT_HEIGHT), W, SKEWT_HEIGHT, {
-      title: `${name} · ETA ${fmtUtc(s.etaMs)} (${fmtLocal(s.etaMs)} LT)`,
+      title: `${name} · ${cs!.mode === 'time' ? 'at' : 'ETA'} ${fmtUtc(s.etaMs)} (${fmtLocal(s.etaMs)} LT)`,
       subtitle: `${cs!.modelLabel} · run ${fmtUtcDateTime(cs!.runInitMs)}`,
       subtitle2: `valid ${fmtUtc(s.tb.t0)}×${(1 - s.tb.f).toFixed(2)} + ${fmtUtc(s.tb.t1)}×${s.tb.f.toFixed(2)} (linear in time) · ${s.lat.toFixed(2)}°N ${s.lon.toFixed(2)}°E`,
-      col: s.col, groundM: s.terrainM, plannedFt: cs!.cruiseFt,
+      col: s.col, groundM: s.terrainM, plannedFt: cs!.cruiseFt, plannedLabel: cs!.mode === 'time' ? 'reference' : 'planned',
     });
   });
 }
@@ -241,8 +271,7 @@ function drawAgreementPanel(picked?: ModelId[]) {
     const data = agreeData.get(m);
     if (!data) { if (agreeErr.has(m)) notes.push(`${MODELS[m].label}: not loaded — ${agreeErr.get(m)}`); continue; }
     try {
-      const c = computeCrossSection({ waypoints: loaded.wps, samples: loaded.samples, terrainM: loaded.terrain, terrainMaxM: loaded.terrainMax, fetchDistances: loaded.fetchD, data, depMs: effectiveDepMs(), aircraft: S.aircraft, cruiseFt, cloud: S.cloud, yMaxFt: S.yMax, rowFt: 250, convectivePct: S.convPct });
-      series.push(summarizeForAgreement(c, m));
+      series.push(summarizeForAgreement(runModel(data, cruiseFt), m));
       notes.push(`${MODELS[m].label}: ${MODELS[m].note}`);
     } catch (e) { notes.push(`${MODELS[m].label}: ${e instanceof TimeRangeError ? 'the flight is outside this model\'s forecast window' : (e as Error).message}`); }
   }
@@ -271,23 +300,26 @@ async function update() {
     S.alt = altEl.value.trim().toUpperCase();
     if (S.alt && !findAirport(S.alt)) throw new RouteParseError(`unknown alternate ${S.alt}`);
     map.setRoute(wps);
-    const total = cumulativeNM(wps).at(-1)!;
-    if (total < 1) throw new RouteParseError('departure and destination are the same point');
+    applyModeUi(wps.length);
+    const station = wps.length === 1;
+    const total = station ? 0 : cumulativeNM(wps).at(-1)!;
+    if (!station && total < 1) throw new RouteParseError('departure and destination are the same point');
     if (total > 400) throw new RouteParseError(`route is ${total.toFixed(0)} NM; the planner is meant for flights up to 400 NM`);
-    const samples = sampleRoute(wps, S.sampleKm / 1.852);
+    // station mode: one model point at the airport, no route samples
+    const samples = station ? [] : sampleRoute(wps, S.sampleKm / 1.852);
     const nFetch = Math.max(1, Math.ceil(total / (S.fetchKm / 1.852)));
-    const fetchD = Array.from({ length: nFetch + 1 }, (_, k) => (total * k) / nFetch);
-    const fpts = pointsAtDistances(wps, fetchD);
-    setStatus(`Fetching ${MODELS[S.model].label} for ${fpts.length} points…`);
+    const fetchD = station ? [0] : Array.from({ length: nFetch + 1 }, (_, k) => (total * k) / nFetch);
+    const fpts = station ? [{ lat: wps[0].lat, lon: wps[0].lon }] : pointsAtDistances(wps, fetchD);
+    setStatus(`Fetching ${MODELS[S.model].label} for ${fpts.length} point${fpts.length === 1 ? '' : 's'}…`);
     // terrain under the track and at ±2.5 / ±5 NM either side (highest terrain within the 5 NM corridor)
     const OFFS = [-5, -2.5, 2.5, 5];
-    const elevPts = [...samples, ...samples.flatMap((p) => corridorPoints(p, OFFS))];
+    const elevPts = station ? [fpts[0]] : [...samples, ...samples.flatMap((p) => corridorPoints(p, OFFS))];
     const [{ data, fromCache, offline }, elev] = await Promise.all([
       fetchModelData(S.model, fpts, (m) => setStatus(m)),
       fetchElevations(elevPts),
     ]);
-    const terrain = elev.slice(0, samples.length);
-    const terrainMax = terrain.map((t, i) => Math.max(t, ...elev.slice(samples.length + i * OFFS.length, samples.length + (i + 1) * OFFS.length)));
+    const terrain = station ? [elev[0]] : elev.slice(0, samples.length);
+    const terrainMax = station ? terrain : terrain.map((t, i) => Math.max(t, ...elev.slice(samples.length + i * OFFS.length, samples.length + (i + 1) * OFFS.length)));
     loaded = { wps, samples, fetchD, fpts, data, terrain, terrainMax, fromCache };
     agreeData.clear(); agreeErr.clear(); agreeEl.innerHTML = ''; agreeNotes.textContent = '';
     updateBtn.classList.remove('dirty');
@@ -311,11 +343,8 @@ function recompute() {
   const cruiseFt = parseCruise(cruiseEl.value);
   if (cruiseFt === undefined) { setStatus('Cruise altitude: use feet (3500) or a flight level (FL035).', true); return; }
   try {
-    cs = computeCrossSection({
-      waypoints: loaded.wps, samples: loaded.samples, terrainM: loaded.terrain, terrainMaxM: loaded.terrainMax, fetchDistances: loaded.fetchD, data: loaded.data,
-      depMs: effectiveDepMs(), aircraft: S.aircraft, cruiseFt, cloud: S.cloud, yMaxFt: S.yMax, rowFt: 250, convectivePct: S.convPct,
-    });
-    if (cruiseFt > S.aircraft.ceilingFt) setStatus(`Cruise altitude capped at the service ceiling (${S.aircraft.ceilingFt} ft).`);
+    cs = runModel(loaded.data, cruiseFt);
+    if (!isStation() && cruiseFt > S.aircraft.ceilingFt) setStatus(`Cruise altitude capped at the service ceiling (${S.aircraft.ceilingFt} ft).`);
     else if (statusEl.className === 'err') setStatus(`${MODELS[S.model].label}: run ${fmtUtcDateTime(loaded.data.runInitMs)}`);
     render();
   } catch (e) {
@@ -345,7 +374,9 @@ function legendHtml(c: CrossSection): string {
   const cloud = c.cloud.mode === 'model'
     ? `shaded where the model's cloud cover on the level is ≥ ${c.cloud.modelThreshold} % (darker = more; autorouter starts at 25 %, Ogimet's original at 50 %)`
     : `shaded where the effective RH ≥ ${c.cloud.rhThreshold} %: RH over water at ≥ 0 °C, blended to RH over ice between 0 and −20 °C (ice/water ratio from Clausius–Clapeyron with constant latent heat — a simplification)`;
+  const tm = c.mode === 'time';
   return `<ul>
+    ${tm ? `<li><b>Time section over ${c.waypoints[0].name}:</b> every column is one hour at the airport (linear in time between forecast hours); time on the x axis in UTC with local time, dates at 00:00 UTC. The bar on top is the sun over the airport, the strip below is the 10 m wind (bars) and gusts (dashed).</li>` : ''}
     <li><b>Clouds:</b> ${cloud}. Vertical resolution is limited: bases and tops are interpolated between pressure levels (${levels} hPa; <i>i</i> = interpolated by the provider).</li>
     <li><b>Green = icing index</b> (autorouter GRAMET / Ogimet formula): (layered% × layered index + convective% × convective index) / 200, shaded from 30 (moderate, light green) and above 80 (severe, dark green with white hatch); below 30 the source gives no class. Layered index = 100·(−t)(t+14)/49 for −14…0 °C, evaluated inside cloud (active mode) with the model's cloud cover as the layered %. <b>Convective cover is ${c.convectivePct} %</b>${c.convectivePct === 0 ? ' (no model provides it) — the convective term is off and the index cannot exceed 50, so “severe” cannot appear' : ''}. Unvalidated against autorouter; assumptions are listed in <code>met/icing.ts</code>.</li>
     <li><b>Hatched orange</b> (optional layer): the simple mask, in cloud and −15 °C ≤ T ≤ 0 °C. Not a severity.</li>
@@ -353,9 +384,9 @@ function legendHtml(c: CrossSection): string {
     <li><b>Wind symbols:</b> the circle is the model cloud cover in eighths (empty = clear, full = overcast; a ring around it = calm), barbs as usual, number = °C. <b>Brown dash-dot lines</b> are isotachs: dash + 1 dot = 25 kt, + 2 dots = 50 kt, + 3 dots = 75 kt (strong wind = 25 kt or more).</li>
     <li><b>Terrain:</b> dark brown = under the track; <b>light brown</b> = highest terrain within 5 NM of the track (Open-Meteo 90 m DEM, sampled at ±2.5 and ±5 NM). The coloured bar on top is the sun at each position and ETA: yellow day, orange civil twilight, navy night (NOAA solar equations; sunrise/sunset = sun centre at −0.833°). The optional sky background blends from blue (day) to dark (night).</li>
     <li><b>Purple dashed:</b> surface-based cloud-base estimate, LCL ≈ 125 m × (T − Td) from 2 m values.</li>
-    <li><b>Dotted grey:</b> flight levels, from ISA pressure altitude located in the model column (they rise and fall with the real atmosphere). <b>Pink:</b> planned path with TOC / TOD.</li>
+    <li><b>Dotted grey:</b> flight levels, from ISA pressure altitude located in the model column (they rise and fall with the real atmosphere).${tm ? '' : ' <b>Pink:</b> planned path with TOC / TOD.'}</li>
     <li><b>Right margin:</b> model levels, ● native, ○ interpolated by the provider. Numbers with ° are temperatures (°C); barbs are wind in kt.</li>
-    <li>Heights use each column's own geopotential height; levels below the terrain are masked. Values are interpolated linearly in time between forecast hours and along the route between model points ${S.fetchKm} km apart.${inv ? ` ${inv} temperature inversion(s) noted in the columns.` : ''}</li>
+    <li>Heights use each column's own geopotential height; levels below the terrain are masked. Values are interpolated linearly in time between forecast hours${tm ? '' : ` and along the route between model points ${S.fetchKm} km apart`}.${inv ? ` ${inv} temperature inversion(s) noted in the columns.` : ''}</li>
     <li><b>${m.label}:</b> ${m.note}</li>
   </ul>`;
 }
@@ -366,6 +397,7 @@ function initControls() {
   num('tas').value = String(S.aircraft.tasKt); num('climb').value = String(S.aircraft.climbFpm);
   num('descent').value = String(S.aircraft.descentFpm); num('ceiling').value = String(S.aircraft.ceilingFt);
   num('ccThr').value = String(S.cloud.modelThreshold); num('rhThr').value = String(S.cloud.rhThreshold);
+  ($('span') as HTMLSelectElement).value = String(S.spanH);
   altEl.value = S.alt; num('crossLimit').value = S.crossLimit ? String(S.crossLimit) : ''; num('workerUrl').value = S.workerUrl;
   num('convPct').value = String(S.convPct);
   num('sampleKm').value = String(S.sampleKm); num('fetchKm').value = String(S.fetchKm); num('yMax').value = String(S.yMax);
@@ -404,6 +436,7 @@ num('sampleKm').addEventListener('input', () => { const v = Number(num('sampleKm
 num('fetchKm').addEventListener('input', () => { const v = Number(num('fetchKm').value); if (v >= 2 && v <= 40) { S.fetchKm = v; save(); markDirty(); } });
 
 altEl.addEventListener('input', markDirty);
+$('span').addEventListener('change', () => { S.spanH = Number(($('span') as HTMLSelectElement).value); save(); recompute(); });
 num('crossLimit').addEventListener('input', () => { const v = Number(num('crossLimit').value); S.crossLimit = v > 0 ? v : undefined; save(); drawMeteograms(); });
 num('workerUrl').addEventListener('change', () => {
   const v = num('workerUrl').value.trim();
@@ -464,7 +497,7 @@ async function exportPng(kind: 'chart' | 'soundings' | 'meteograms' | 'agreement
     if (list.length) sheet = composite(list, kind === 'soundings' ? 'horizontal' : 'vertical', info);
   }
   if (!sheet) { setStatus(`No ${kind} to export yet.`, true); return; }
-  await downloadCanvas(sheet, pngFilename(kind === 'chart' ? 'cross-section' : kind, S.route, cs.depMs, S.model));
+  await downloadCanvas(sheet, pngFilename(kind === 'chart' ? (cs.mode === 'time' ? 'time-section' : 'cross-section') : kind, S.route, cs.depMs, S.model));
 }
 $('pngChart').addEventListener('click', () => void exportPng('chart'));
 document.querySelectorAll<HTMLButtonElement>('[data-png]').forEach((b) => b.addEventListener('click', () => void exportPng(b.dataset.png as 'soundings' | 'meteograms' | 'agreement')));

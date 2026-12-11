@@ -83,6 +83,8 @@ export interface SampleResult {
   issues: Issue[];
   /** wind at the planned altitude, kt (u east, v north) */
   windU?: number; windV?: number;
+  /** 10 m wind speed (kt), direction (° from) and gust (kt) — filled in time-section mode */
+  wind10Kt?: number; wind10Dir?: number; gust10Kt?: number;
   /** tailwind positive, kt */
   tailKt?: number;
   gsKt?: number;
@@ -99,6 +101,8 @@ export interface SampleResult {
 }
 
 export interface CrossSection {
+  /** 'route': x = distance along a route (default). 'time': x = time over one point (d is hours since the start, totalNM the span in hours). */
+  mode?: 'route' | 'time';
   modelLabel: string;
   runInitMs: number;
   depMs: number;
@@ -120,6 +124,39 @@ export interface CrossSection {
   convectivePct: number;
   issues: Issue[];
   etaIterations: number;
+}
+
+
+/** Surface scalars, the vertical grid (T, Td, RH, cloud, wind, icing), 0 °C height and FL lines of one column. Shared by route and time mode. */
+function fillVerticalFields(r: SampleResult, altitudes: number[], cloud: CloudSettings, convPct: number) {
+  const { col, terrainM: ground, invalid } = r;
+  if (!invalid) {
+    r.t2 = col.single.T2; r.td2 = col.single.Td2;
+    if (r.t2 !== undefined && r.td2 !== undefined) r.lclAmslFt = (ground + lclAglM(r.t2, r.td2)) * FT_PER_M;
+    if (col.single.fzl !== undefined) r.fzlFt = col.single.fzl * FT_PER_M;
+  }
+  for (const a of altitudes) {
+    const z = a * M_PER_FT;
+    if (invalid || z < ground) {
+      for (const arr of [r.T, r.Td, r.RH, r.cc, r.u, r.v, r.cloudFrac]) arr.push(NaN);
+      r.inCloud.push(false); r.icing.push(false);
+      continue;
+    }
+    const g = (f: 'T' | 'Td' | 'RH' | 'cc' | 'u' | 'v', clamp = false): number | undefined => sampleField(col.nodes, z, f, clamp)?.value;
+    const T = g('T'), Td = g('Td'), RH = g('RH'), cc = g('cc', true);
+    r.T.push(T ?? NaN); r.Td.push(Td ?? NaN); r.RH.push(RH ?? NaN); r.cc.push(cc ?? NaN);
+    r.u.push(g('u', true) ?? NaN); r.v.push(g('v', true) ?? NaN);
+    const c = cloudAt(cloud, cc, RH, T);
+    r.cloudFrac.push(c.frac); r.inCloud.push(c.inCloud); r.icing.push(icingPossible(c.inCloud, T));
+  }
+  r.ice = icingColumn({ T: r.T, RH: r.RH, cc: r.cc, inCloud: r.inCloud, convPct });
+  // 0 °C height from the column (lowest crossing above ground), for comparison with the model's freezing level
+  if (!invalid) r.zeroCFt = zeroCrossingFt(col);
+  r.flFt = FL_LINES.map((fl) => {
+    if (invalid) return null;
+    const z = heightAtPressure(col.nodes, flToHpa(fl));
+    return z === undefined ? null : z * FT_PER_M;
+  });
 }
 
 export function computeCrossSection(inp: CrossSectionInput): CrossSection {
@@ -192,32 +229,8 @@ export function computeCrossSection(inp: CrossSectionInput): CrossSection {
         const { along, cross } = trackComponents(u.value, v.value, samples[i].trackDeg);
         r.tailKt = along; r.gsKt = groundSpeed(aircraft.tasKt, along, cross);
       } else colIssues.push({ severity: 'warn', code: 'WIND_MISSING', message: `no wind at planned altitude ${plannedAltFt.toFixed(0)} ft` });
-      r.t2 = col.single.T2; r.td2 = col.single.Td2;
-      if (r.t2 !== undefined && r.td2 !== undefined) r.lclAmslFt = (ground + lclAglM(r.t2, r.td2)) * FT_PER_M;
-      if (col.single.fzl !== undefined) r.fzlFt = col.single.fzl * FT_PER_M;
     }
-    for (const a of altitudes) {
-      const z = a * M_PER_FT;
-      if (invalid || z < ground) {
-        for (const arr of [r.T, r.Td, r.RH, r.cc, r.u, r.v, r.cloudFrac]) arr.push(NaN);
-        r.inCloud.push(false); r.icing.push(false);
-        continue;
-      }
-      const g = (f: 'T' | 'Td' | 'RH' | 'cc' | 'u' | 'v', clamp = false): number | undefined => sampleField(col.nodes, z, f, clamp)?.value;
-      const T = g('T'), Td = g('Td'), RH = g('RH'), cc = g('cc', true);
-      r.T.push(T ?? NaN); r.Td.push(Td ?? NaN); r.RH.push(RH ?? NaN); r.cc.push(cc ?? NaN);
-      r.u.push(g('u', true) ?? NaN); r.v.push(g('v', true) ?? NaN);
-      const c = cloudAt(inp.cloud, cc, RH, T);
-      r.cloudFrac.push(c.frac); r.inCloud.push(c.inCloud); r.icing.push(icingPossible(c.inCloud, T));
-    }
-    r.ice = icingColumn({ T: r.T, RH: r.RH, cc: r.cc, inCloud: r.inCloud, convPct: inp.convectivePct ?? 0 });
-    // 0 °C height from the column (lowest crossing above ground), for comparison with the model's freezing level
-    if (!invalid) r.zeroCFt = zeroCrossingFt(col);
-    r.flFt = FL_LINES.map((fl) => {
-      if (invalid) return null;
-      const z = heightAtPressure(col.nodes, flToHpa(fl));
-      return z === undefined ? null : z * FT_PER_M;
-    });
+    fillVerticalFields(r, altitudes, inp.cloud, inp.convectivePct ?? 0);
     out.push(r);
     issues.push(...colIssues.map((x) => ({ ...x, message: `${x.message} (at ${samples[i].d.toFixed(0)} NM)` })));
   }
@@ -238,11 +251,86 @@ export function computeCrossSection(inp: CrossSectionInput): CrossSection {
   let vf = Infinity, vt = -Infinity;
   for (const s of out) { vf = Math.min(vf, s.tb.t0); vt = Math.max(vt, s.tb.t1); }
   return {
+    mode: 'route',
     modelLabel: model.label, runInitMs: data.runInitMs, depMs: inp.depMs, arrMs: inp.depMs + totalH * 3600e3,
     validFromMs: vf, validToMs: vt, totalNM: samples[n - 1].d,
     waypoints: inp.waypoints, waypointDistances: samples.filter((s) => s.waypoint !== undefined).map((s) => s.d),
     samples: out, altitudes, rowFt: inp.rowFt, yMaxFt: inp.yMaxFt, cruiseFt, peakFt: prof.peakFt,
     tocNM, todNM, path, cloud: inp.cloud, convectivePct: inp.convectivePct ?? 0, issues, etaIterations: iterations,
+  };
+}
+
+// ----- time section: the weather evolution over ONE point ------------------------------------------------
+
+export interface TimeSectionInput {
+  point: Waypoint;
+  /** terrain height at the point, metres (Open-Meteo 90 m DEM) */
+  terrainM: number;
+  /** model data fetched for exactly this one point */
+  data: ModelData;
+  startMs: number;
+  spanH: number;
+  /** step between columns, hours (default 1) */
+  stepH?: number;
+  /** reference altitude for the wind / temperature comparison and the hover read-out, ft AMSL */
+  refAltFt: number;
+  cloud: CloudSettings;
+  yMaxFt: number;
+  rowFt: number;
+  convectivePct?: number;
+}
+
+/**
+ * Same structure as the route cross-section, but the columns are consecutive times at one fixed point:
+ * sample.d = hours since the start, totalNM = the span in hours, mode 'time'. Times are interpolated linearly between forecast hours.
+ */
+export function computeTimeSection(inp: TimeSectionInput): CrossSection {
+  const { data, point } = inp;
+  const model = MODELS[data.model];
+  const stepH = inp.stepH ?? 1;
+  const first = data.times[0], last = data.times[data.times.length - 1];
+  const startMs = Math.max(inp.startMs, first);
+  const endMs = Math.min(inp.startMs + inp.spanH * 3600e3, last);
+  if (endMs - startMs < 3600e3) throw new TimeRangeError(`Forecast covers ${fmtUtcDateTime(first)} – ${fmtUtcDateTime(last)}; the requested start ${fmtUtcDateTime(inp.startMs)} leaves less than an hour of forecast.`);
+  const nSteps = Math.floor((endMs - startMs + 1e-6) / (stepH * 3600e3)); // epsilon on the numerator: exact multiples must not lose the last column
+  const altitudes: number[] = [];
+  for (let a = 0; a <= inp.yMaxFt + 1e-6; a += inp.rowFt) altitudes.push(a);
+  const cache = new Map<number, Column>();
+  const raw = (h: number): Column => { let c = cache.get(h); if (!c) { c = columnFromPoint(data.points[0], model, h); cache.set(h, c); } return c; };
+  const issues: Issue[] = [];
+  const out: SampleResult[] = [];
+  for (let k = 0; k <= nSteps; k++) {
+    const etaMs = startMs + k * stepH * 3600e3;
+    const tb = timeBracket(data.times, etaMs);
+    const col = applyTerrain(blendColumns([raw(tb.h0), raw(tb.h1)], [1 - tb.f, tb.f]), inp.terrainM);
+    const colIssues = checkColumn(col);
+    const invalid = colIssues.some((x) => x.severity === 'error');
+    const wx = weatherFromCode(col.single.code);
+    const r: SampleResult = {
+      d: k * stepH, lat: point.lat, lon: point.lon, trackDeg: 0, waypoint: k === 0 ? 0 : undefined,
+      terrainM: inp.terrainM, terrainMaxM: inp.terrainM, sunElev: solarElevationDeg(point.lat, point.lon, etaMs), wx, fz: freezingFlag(col, col.single.precip, wx),
+      etaMs, plannedAltFt: inp.refAltFt, col, tb, hz: { j0: 0, j1: 0, w: 0 }, invalid, issues: colIssues,
+      T: [], Td: [], RH: [], cc: [], u: [], v: [], cloudFrac: [], inCloud: [], icing: [], ice: [], flFt: [],
+    };
+    if (!invalid) {
+      const z = inp.refAltFt * M_PER_FT;
+      const u = sampleField(col.nodes, z, 'u', true), v = sampleField(col.nodes, z, 'v', true);
+      if (u && v) { r.windU = u.value; r.windV = v.value; }
+      const w10 = col.nodes.find((n) => n.src === '10m');
+      if (w10?.u !== undefined && w10.v !== undefined) { r.wind10Kt = Math.hypot(w10.u, w10.v); r.wind10Dir = ((Math.atan2(-w10.u, -w10.v) * 180) / Math.PI + 360) % 360; }
+      if (col.single.gust !== undefined) r.gust10Kt = col.single.gust;
+    }
+    fillVerticalFields(r, altitudes, inp.cloud, inp.convectivePct ?? 0);
+    out.push(r);
+    issues.push(...colIssues.map((x) => ({ ...x, message: `${x.message} (at ${fmtUtc(etaMs)})` })));
+  }
+  let vf = Infinity, vt = -Infinity;
+  for (const s of out) { vf = Math.min(vf, s.tb.t0); vt = Math.max(vt, s.tb.t1); }
+  return {
+    mode: 'time', modelLabel: model.label, runInitMs: data.runInitMs, depMs: startMs, arrMs: startMs + nSteps * stepH * 3600e3,
+    validFromMs: vf, validToMs: vt, totalNM: nSteps * stepH, waypoints: [point], waypointDistances: [0],
+    samples: out, altitudes, rowFt: inp.rowFt, yMaxFt: inp.yMaxFt, cruiseFt: inp.refAltFt, peakFt: inp.refAltFt,
+    tocNM: 0, todNM: 0, path: [], cloud: inp.cloud, convectivePct: inp.convectivePct ?? 0, issues, etaIterations: 0,
   };
 }
 
@@ -270,9 +358,10 @@ export function describeAt(cs: CrossSection, i: number, altFt: number): string[]
   const z = altFt * M_PER_FT;
   const lines: string[] = [];
   lines.push(`${cs.modelLabel} · run ${fmtUtcDateTime(cs.runInitMs)}`);
-  lines.push(`${s.d.toFixed(1)} NM · ${s.lat.toFixed(3)}°N ${s.lon.toFixed(3)}°E · track ${s.trackDeg.toFixed(0)}°`);
-  lines.push(`ETA ${fmtUtc(s.etaMs)} (${fmtLocal(s.etaMs)} LT) · valid ${fmtUtc(s.tb.t0)}×${(1 - s.tb.f).toFixed(2)} + ${fmtUtc(s.tb.t1)}×${s.tb.f.toFixed(2)}`);
-  lines.push(`Horizontal: model point #${s.hz.j0 + 1}×${(1 - s.hz.w).toFixed(2)} + #${s.hz.j1 + 1}×${s.hz.w.toFixed(2)}`);
+  const timeMode = cs.mode === 'time';
+  lines.push(timeMode ? `${cs.waypoints[0].name} · ${s.lat.toFixed(3)}°N ${s.lon.toFixed(3)}°E · +${s.d.toFixed(0)} h after the start` : `${s.d.toFixed(1)} NM · ${s.lat.toFixed(3)}°N ${s.lon.toFixed(3)}°E · track ${s.trackDeg.toFixed(0)}°`);
+  lines.push(`${timeMode ? 'Time' : 'ETA'} ${fmtUtc(s.etaMs)} (${fmtLocal(s.etaMs)} LT) · valid ${fmtUtc(s.tb.t0)}×${(1 - s.tb.f).toFixed(2)} + ${fmtUtc(s.tb.t1)}×${s.tb.f.toFixed(2)}`);
+  if (!timeMode) lines.push(`Horizontal: model point #${s.hz.j0 + 1}×${(1 - s.hz.w).toFixed(2)} + #${s.hz.j1 + 1}×${s.hz.w.toFixed(2)}`);
   lines.push(`Height ${altFt.toFixed(0)} ft AMSL (${z.toFixed(0)} m) · terrain ${(s.terrainM * FT_PER_M).toFixed(0)} ft, highest within 5 NM ${(s.terrainMaxM * FT_PER_M).toFixed(0)} ft`);
   lines.push(`Sun ${s.sunElev.toFixed(1)}° → ${{ day: 'day', civil: 'civil twilight', night: 'night' }[sunPhase(s.sunElev)]}`);
   if (s.invalid) { lines.push('Column failed sanity checks — not plotted.'); return lines; }
@@ -296,9 +385,10 @@ export function describeAt(cs: CrossSection, i: number, altFt: number): string[]
     else if (ic) lines.push(`Icing index: ${ic.index.toFixed(0)} (below 30: not classified)`);
     lines.push(`Cloud (${cs.cloud.mode === 'model' ? `model ≥${cs.cloud.modelThreshold} %` : `RH-derived, eff. RH ≥${cs.cloud.rhThreshold} %`}): ${c.inCloud ? 'IN CLOUD' : 'clear'}${c.value !== undefined ? ` (${c.value.toFixed(0)} %)` : ''}${s.icing[k] ? ' · icing possible (cloud, −15…0 °C)' : ''}`);
   }
+  if (timeMode && s.wind10Kt !== undefined) lines.push(`10 m wind: ${String(Math.round(s.wind10Dir ?? 0)).padStart(3, '0')}° / ${s.wind10Kt.toFixed(0)} kt${s.gust10Kt !== undefined ? `, gusts ${s.gust10Kt.toFixed(0)} kt` : ''}`);
   lines.push(`Surface: T ${fx(s.t2)} °C, Td ${fx(s.td2)} °C · LCL ≈ ${s.lclAmslFt === undefined ? '–' : s.lclAmslFt.toFixed(0)} ft AMSL`);
   lines.push(`0 °C: column ${s.zeroCFt === undefined ? '–' : s.zeroCFt.toFixed(0)} ft${s.zeroCFt === undefined ? '' : ` (${(s.zeroCFt - s.terrainM * FT_PER_M).toFixed(0)} ft above terrain, ${(s.zeroCFt - s.terrainMaxM * FT_PER_M).toFixed(0)} ft above the highest terrain within 5 NM)`} · model freezing level ${s.fzlFt === undefined ? 'n/a' : s.fzlFt.toFixed(0)} ft`);
-  lines.push(`Planned: ${s.plannedAltFt.toFixed(0)} ft · ${s.tailKt === undefined ? '–' : (s.tailKt >= 0 ? 'tailwind ' : 'headwind ') + Math.abs(s.tailKt).toFixed(0)} kt · GS ${fx(s.gsKt, 0)} kt`);
+  if (!timeMode) lines.push(`Planned: ${s.plannedAltFt.toFixed(0)} ft · ${s.tailKt === undefined ? '–' : (s.tailKt >= 0 ? 'tailwind ' : 'headwind ') + Math.abs(s.tailKt).toFixed(0)} kt · GS ${fx(s.gsKt, 0)} kt`);
   lines.push(`Precip ${fx(s.col.single.precip)} mm/h · ${s.wx.label || 'no significant weather'} · CAPE ${fx(s.col.single.cape, 0)} J/kg${s.fz === 'model' ? ' · FREEZING PRECIPITATION in the model weather code' : s.fz === 'risk' ? ' · FZRA risk: precipitation with a warm layer above sub-zero air' : ''}`);
   return lines;
 }

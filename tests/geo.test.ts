@@ -65,8 +65,14 @@ describe('route parsing', () => {
     expect(r.map((w) => w.name)).toEqual(['EBZW', '50.60,5.20', 'EBAW']);
     expect(r[0].elevFt).toBe(278);
   });
+  it('a single airport is a valid input (station mode), nothing at all is not', () => {
+    const one = parseRoute('ebzw');
+    expect(one.length).toBe(1); expect(one[0].icao).toBe('EBZW'); expect(one[0].elevFt).toBe(278);
+    expect(parseRoute('50.9,5.4').length).toBe(1);
+    expect(() => parseRoute('')).toThrow(RouteParseError);
+    expect(() => parseRoute('  > ')).toThrow(RouteParseError);
+  });
   it('rejects garbage and unknown codes', () => {
-    expect(() => parseRoute('EBZW')).toThrow(RouteParseError);
     expect(() => parseRoute('EBZW ZZZZ')).toThrow(RouteParseError);
     expect(() => parseRoute('EBZW banana')).toThrow(RouteParseError);
   });

@@ -11,7 +11,7 @@ ICON-EU, ECMWF IFS 0.25°). Static site (Vite + TypeScript, Canvas 2D, Leaflet),
 ```bash
 npm install
 npm run dev          # http://localhost:5173   (on WSL + /mnt/c set CHOKIDAR_USEPOLLING=1 so edits are picked up)
-npm test             # Vitest (122 tests)
+npm test             # Vitest (134 tests)
 npm run fetch:weather    # METAR/TAF snapshot into public/data for local development
 npm run build        # type-check + static build in dist/
 npm run build:airports   # regenerate src/data-build/airports.json from OurAirports
@@ -59,6 +59,16 @@ npm run build:airports   # regenerate src/data-build/airports.json from OurAirpo
    The simple mask "in cloud and −15 ≤ T ≤ 0 °C" remains as an optional layer (off by default). ICON-D2's `convective_cloud_base/top` were 0.0 in every hour of three summer test runs, so they are not used.
 8. **Convection flag:** CAPE ≥ 300 J/kg → TCU, ≥ 1000 → CB. **Heuristic placeholders, unvalidated** (`met/cloud.ts`, one place to change). Convective cloud base/top are fetched for ICON-D2 but not drawn yet (the API returned 0.0 in a non-convective situation, so their meaning needs checking in a convective case first).
 9. **Sanity checks** (`met/sanity.ts`): RH outside 0–100 %, non-increasing geopotential height → red banner and the column is **not plotted**; temperature inversions are noted in the legend.
+
+## Station mode — one airport, weather over time
+
+Enter **a single airport** (ICAO or `lat,lon`) instead of a route and the planner shows how the weather *evolves over that point*: the same GRAMET-style chart, but **time on the x axis** (`computeTimeSection` in `met/crosssection.ts`; each column is one hour at the airport, interpolated linearly between forecast hours; only one model point is fetched). Everything that was a layer of the route chart works unchanged — clouds, isotherms, FL lines, isotachs, icing index, wind barbs and temperatures, weather symbols — plus:
+
+* time axis in UTC with local time, clock-aligned ticks, dates at 00:00 UTC, the sun band for the airport (day / civil twilight / night);
+* a **10 m wind strip** (bars = speed, dashed = gusts) instead of the along-track wind; no flight path and no terrain corridor;
+* **span** selector (12 / 24 / 36 / 48 h; clipped to what the model covers — never extrapolated), the departure field and shift slider become the *start time*, the cruise altitude becomes the *reference altitude* for the wind/temperature comparison;
+* wind/temperature table every 3 hours, Skew-T at the start and 12 h later, airfield meteogram, METAR/TAF, radar map, PNG export (`…_time-section_…png`) and high contrast all work;
+* **model agreement** in station mode compares the models' *timing*: cloud base, freezing level, wind and temperature at the reference altitude against hours after the start (the big differences are usually *when* a front or warm sector arrives).
 
 ## Phase 3
 

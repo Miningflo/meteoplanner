@@ -91,3 +91,6 @@ button.mini { font-size: 11px; padding: 1px 7px; margin-left: 6px; vertical-alig
 
 .radar { align-items: center; margin: 4px 0; flex-wrap: nowrap; }
 .radar input[type=range] { flex: 1; min-width: 80px; }
+
+/* the hidden attribute must win over component display rules (e.g. label { display: flex }) */
+[hidden] { display: none !important; }

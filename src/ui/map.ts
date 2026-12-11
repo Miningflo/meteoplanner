@@ -10,7 +10,7 @@ export class RouteMap {
   private line = L.polyline([], { color: '#c2185b', weight: 3 });
   private markers: L.Marker[] = [];
   private wps: Waypoint[] = [];
-  private fitted = false;
+  private lastLen = 0;
   private radar: L.TileLayer | null = null;
 
   constructor(el: HTMLElement, private onChange: (w: Waypoint[]) => void) {
@@ -27,7 +27,12 @@ export class RouteMap {
 
   setRoute(wps: Waypoint[]) {
     this.wps = wps; this.draw();
-    if (!this.fitted && wps.length >= 2) { this.map.fitBounds(L.latLngBounds(wps.map((w) => [w.lat, w.lon] as [number, number])).pad(0.3)); this.fitted = true; }
+    // re-centre when the number of points changes (route <-> single airport), not while dragging
+    if (wps.length !== this.lastLen && wps.length >= 1) {
+      if (wps.length === 1) this.map.setView([wps[0].lat, wps[0].lon], 9);
+      else this.map.fitBounds(L.latLngBounds(wps.map((w) => [w.lat, w.lon] as [number, number])).pad(0.3));
+    }
+    this.lastLen = wps.length;
   }
 
   invalidate() { this.map.invalidateSize(); }

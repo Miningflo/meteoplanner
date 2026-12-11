@@ -19,12 +19,13 @@
   <main>
     <section class="panel controls" aria-label="Flight inputs">
       <div class="row">
-        <label class="grow">Route <small>ICAO or lat,lon, separated by spaces</small>
+        <label class="grow">Route <small>ICAO or lat,lon, separated by spaces — <b>one airport = weather evolution over it</b></small>
           <input id="route" type="text" value="EBZW EBAW" spellcheck="false" autocapitalize="characters" />
         </label>
         <button id="update" class="primary" type="button">Update</button>
       </div>
 
+      <div id="modeInfo" class="info"></div>
       <div class="row">
         <label>Alternate <small>optional ICAO</small>
           <input id="alt" type="text" size="6" spellcheck="false" autocapitalize="characters" placeholder="EBLG" />
@@ -32,13 +33,16 @@
         <label>Model
           <select id="model"></select>
         </label>
-        <label>Cruise altitude <small>ft AMSL or FLnnn</small>
+        <label><span id="cruiseTitle">Cruise altitude</span> <small id="cruiseHint">ft AMSL or FLnnn</small>
           <input id="cruise" type="text" value="3500" size="7" />
         </label>
       </div>
 
+      <label id="spanWrap" hidden>Span of the time section
+        <select id="span"><option value="12">12 h</option><option value="24">24 h</option><option value="36" selected>36 h</option><option value="48">48 h</option></select>
+      </label>
       <fieldset>
-        <legend>Departure</legend>
+        <legend id="depLegend">Departure</legend>
         <div class="row">
           <input id="dep" type="datetime-local" />
           <label class="inline"><input type="radio" name="zone" value="UTC" checked /> UTC</label>
@@ -55,7 +59,7 @@
         <div id="depInfo" class="info"></div>
       </fieldset>
 
-      <details>
+      <details id="aircraftBox">
         <summary>Aircraft profile</summary>
         <div class="grid2">
           <label>TAS (kt)<input id="tas" type="number" min="40" max="250" step="1" /></label>
@@ -127,7 +131,7 @@
     </section>
 
     <section class="panel wide" aria-label="Forecast soundings">
-      <h2>Forecast soundings <button type="button" class="mini" data-png="soundings">PNG</button> <small>Skew-T at departure and destination, for the ETA at each</small></h2>
+      <h2>Forecast soundings <button type="button" class="mini" data-png="soundings">PNG</button> <small id="soundHint">Skew-T at departure and destination, for the ETA at each</small></h2>
       <div id="soundings" class="two"></div>
     </section>
 
