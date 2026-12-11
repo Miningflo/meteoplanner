@@ -1,7 +1,7 @@
 // Single-point forecast for an airfield (meteogram): hourly + 15-minute surface data.
 import { cacheGet, cachePut } from './cache';
 import { MODELS, type ModelId } from './models';
-import { fetchRunInit, fetchRunInitPath, OpenMeteoError, type StatusFn } from './openmeteo';
+import { fetchRunInit, fetchRunInitPath, OpenMeteoError, rateLimitFromResponse, type StatusFn } from './openmeteo';
 import type { AirfieldForecast } from '../met/meteogram';
 
 const API = 'https://api.open-meteo.com/v1/forecast';
@@ -15,6 +15,7 @@ interface Raw { hourly: Record<string, unknown[]>; minutely_15?: Record<string, 
 
 async function getJson(url: string): Promise<{ json: unknown; headers: Headers }> {
   const r = await fetch(url, { cache: 'no-cache' });
+  if (r.status === 429) throw await rateLimitFromResponse(r);   // meteograms are secondary: no waiting, a clear message instead
   if (!r.ok) {
     let reason = '';
     try { reason = ((await r.json()) as { reason?: string }).reason ?? ''; } catch { /* ignore */ }

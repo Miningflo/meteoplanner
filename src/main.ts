@@ -6,7 +6,7 @@ import { fetchMetars, fetchSnapshot, fetchTafs } from './data/metar';
 import type { AwcMetar, AwcTaf } from './met/metar';
 import { MODELS, MODEL_ORDER, type ModelId } from './data/models';
 import { cachePrune } from './data/cache';
-import { fetchModelData, OpenMeteoError, type ModelData } from './data/openmeteo';
+import { estimateCalls, fetchModelData, OpenMeteoError, RateLimitError, rateLimitMessage, type ModelData } from './data/openmeteo';
 import { corridorPoints, cumulativeNM, pointsAtDistances, sampleRoute, type RoutePoint } from './geo/greatcircle';
 import { parseRoute, routeToText, RouteParseError, type Waypoint } from './geo/route';
 import { DEFAULT_CLOUD, type CloudSettings } from './met/cloud';
@@ -75,6 +75,8 @@ interface Loaded { wps: Waypoint[]; samples: RoutePoint[]; fetchD: number[]; fpt
 let loaded: Loaded | null = null;
 let cs: CrossSection | null = null;
 let busy = false;
+/** a notice that must survive recompute(): the rate-limit message shown together with a stored run */
+let stickyStatus = false;
 let shiftH = 0;
 
 const chart = new ChartView($<HTMLCanvasElement>('chart'), (h) => {
@@ -158,7 +160,7 @@ async function loadMeteograms(wps: Waypoint[]) {
   meteoStatus.textContent = 'Loading airfield forecasts…';
   drawMeteograms();
   await Promise.all(meteoItems.map(async (it) => {
-    try { it.fc = await fetchAirfield(S.model, it.ref); } catch (e) { it.error = (e as Error).message; }
+    try { it.fc = await fetchAirfield(S.model, it.ref); } catch (e) { it.error = e instanceof RateLimitError ? rateLimitMessage(e) : (e as Error).message; }
   }));
   meteoStatus.textContent = '';
   drawMeteograms();
@@ -261,7 +263,7 @@ async function runAgreement() {
       try {
         agreeStatus.textContent = `Fetching ${MODELS[m].label}…`;
         agreeData.set(m, (await fetchModelData(m, loaded.fpts, (t) => { agreeStatus.textContent = t; })).data);
-      } catch (e) { agreeErr.set(m, (e as Error).message); }
+      } catch (e) { agreeErr.set(m, e instanceof RateLimitError ? rateLimitMessage(e) : (e as Error).message); if (e instanceof RateLimitError) break; }
     }
     agreeStatus.textContent = '';
     drawAgreementPanel(picked);
@@ -289,6 +291,15 @@ function drawAgreementPanel(picked?: ModelId[]) {
   const canvas = document.createElement('canvas'); agreeEl.append(canvas);
   drawAgreement(fitCanvas(canvas, W, H), W, H, series, { cruiseFt, yMaxFt: S.yMax, depMs: effectiveDepMs(), highContrast: S.highContrast });
 }
+/** Tell the user what "Compare models" will cost in free API calls before they press it. */
+function updateAgreeCost() {
+  if (!loaded) return;
+  const picked = [...document.querySelectorAll<HTMLInputElement>('input[name=agree]:checked')].map((c) => c.value as ModelId);
+  const need = picked.filter((m) => m !== S.model && !agreeData.has(m));
+  const calls = need.reduce((a, m) => a + estimateCalls(MODELS[m], loaded!.fpts.length), 0);
+  agreeStatus.textContent = need.length ? `Fetches ${need.length} more model${need.length === 1 ? '' : 's'}: about ${calls} of your 10 000 free daily calls.` : '';
+}
+document.querySelectorAll<HTMLInputElement>('input[name=agree]').forEach((c) => c.addEventListener('change', updateAgreeCost));
 agreeBtn.addEventListener('click', () => void runAgreement());
 
 function renderPhase2() {
@@ -301,7 +312,7 @@ function renderPhase2() {
 // ---- data load ----------------------------------------------------------------------------------
 async function update() {
   if (busy) return;
-  busy = true; updateBtn.disabled = true;
+  busy = true; updateBtn.disabled = true; stickyStatus = false;
   try {
     const wps = parseRoute(routeEl.value);
     S.alt = altEl.value.trim().toUpperCase();
@@ -321,7 +332,7 @@ async function update() {
     // terrain under the track and at ±2.5 / ±5 NM either side (highest terrain within the 5 NM corridor)
     const OFFS = [-5, -2.5, 2.5, 5];
     const elevPts = station ? [fpts[0]] : [...samples, ...samples.flatMap((p) => corridorPoints(p, OFFS))];
-    const [{ data, fromCache, offline }, elev] = await Promise.all([
+    const [{ data, fromCache, offline, rateLimited }, elev] = await Promise.all([
       fetchModelData(S.model, fpts, (m) => setStatus(m)),
       fetchElevations(elevPts),
     ]);
@@ -330,15 +341,19 @@ async function update() {
     loaded = { wps, samples, fetchD, fpts, data, terrain, terrainMax, fromCache };
     agreeData.clear(); agreeErr.clear(); agreeEl.innerHTML = ''; agreeNotes.textContent = '';
     updateBtn.classList.remove('dirty');
-    setStatus(offline
+    setStatus(rateLimited
+      ? `${rateLimitMessage(rateLimited)} Showing the last stored ${MODELS[S.model].label} run ${fmtUtcDateTime(data.runInitMs)} (downloaded ${fmtUtcDateTime(data.fetchedAtMs)}); it may be out of date.`
+      : offline
       ? `OFFLINE — showing the last stored ${MODELS[S.model].label} run ${fmtUtcDateTime(data.runInitMs)} (downloaded ${fmtUtcDateTime(data.fetchedAtMs)}); it may be out of date`
-      : `${MODELS[S.model].label}: run ${fmtUtcDateTime(data.runInitMs)} · ${fpts.length} model points · ${fromCache ? 'from cache' : 'downloaded ' + fmtUtcDateTime(data.fetchedAtMs)}`);
+      : `${MODELS[S.model].label}: run ${fmtUtcDateTime(data.runInitMs)} · ${fpts.length} model point${fpts.length === 1 ? '' : 's'} · ${fromCache ? 'from cache (no API calls)' : `downloaded ${fmtUtcDateTime(data.fetchedAtMs)} (about ${estimateCalls(MODELS[S.model], fpts.length)} free calls)`}`, !!rateLimited);
+    stickyStatus = !!rateLimited;
+    updateAgreeCost();
     map.invalidate();
     recompute();
     void loadMeteograms(wps);
     void loadMetar(wps);
   } catch (e) {
-    const msg = e instanceof RouteParseError || e instanceof OpenMeteoError ? e.message : `Failed: ${(e as Error).message}`;
+    const msg = e instanceof RateLimitError ? rateLimitMessage(e) : e instanceof RouteParseError || e instanceof OpenMeteoError ? e.message : `Failed: ${(e as Error).message}`;
     setStatus(msg, true);
     if (!loaded) chart.set(null, S.layers, msg);
   } finally { busy = false; updateBtn.disabled = false; }
@@ -352,7 +367,7 @@ function recompute() {
   try {
     cs = runModel(loaded.data, cruiseFt);
     if (!isStation() && cruiseFt > S.aircraft.ceilingFt) setStatus(`Cruise altitude capped at the service ceiling (${S.aircraft.ceilingFt} ft).`);
-    else if (statusEl.className === 'err') setStatus(`${MODELS[S.model].label}: run ${fmtUtcDateTime(loaded.data.runInitMs)}`);
+    else if (statusEl.className === 'err' && !stickyStatus) setStatus(`${MODELS[S.model].label}: run ${fmtUtcDateTime(loaded.data.runInitMs)}`);
     render();
   } catch (e) {
     cs = null;

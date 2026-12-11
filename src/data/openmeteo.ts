@@ -2,6 +2,7 @@
 // Free tier, non-commercial, CC BY 4.0 (attribution in the page footer).
 import { HEIGHT_LEVELS_M, MODELS, type ModelDef, type ModelId } from './models';
 import { cacheGet, cachePut, hashString } from './cache';
+import { fmtLocal, fmtUtc } from '../time';
 
 const API = 'https://api.open-meteo.com';
 /** bump when the variable set changes so cached responses are not reused */
@@ -54,15 +55,50 @@ export type StatusFn = (msg: string) => void;
 
 export class OpenMeteoError extends Error {}
 
+export type LimitScope = 'minute' | 'hour' | 'day' | 'unknown';
+
+/** HTTP 429: the free Open-Meteo allowance of this network connection is used up. */
+export class RateLimitError extends OpenMeteoError {
+  constructor(message: string, public scope: LimitScope, public resetMs: number | undefined, public reason: string) { super(message); }
+}
+
+/** Build a RateLimitError from a 429 response: which window (minute / hour / day) and when it resets. */
+export async function rateLimitFromResponse(r: Response, nowMs = Date.now()): Promise<RateLimitError> {
+  let reason = '';
+  try { reason = ((await r.clone().json()) as { reason?: string }).reason ?? ''; } catch { /* no JSON body */ }
+  const retryAfter = Number(r.headers.get('Retry-After'));
+  const reset = Number(r.headers.get('X-RateLimit-Reset'));
+  const resetMs = Number.isFinite(reset) && reset > 0 ? reset * 1000 : Number.isFinite(retryAfter) && retryAfter > 0 ? nowMs + retryAfter * 1000 : undefined;
+  const window = Number(r.headers.get('X-RateLimit-Window'));
+  const scope: LimitScope = /daily/i.test(reason) || window >= 86400 ? 'day' : /hourly/i.test(reason) || window === 3600 ? 'hour' : /minut/i.test(reason) || window === 60 ? 'minute' : 'unknown';
+  return new RateLimitError(`Open-Meteo HTTP 429${reason ? `: ${reason}` : ''}`, scope, resetMs, reason);
+}
+
+/** Plain-language message for the status line, with the reset time in UTC and local time. */
+export function rateLimitMessage(e: RateLimitError, nowMs = Date.now()): string {
+  const what = e.scope === 'day' ? 'daily' : e.scope === 'hour' ? 'hourly' : e.scope === 'minute' ? 'per-minute' : '';
+  let when = '';
+  if (e.resetMs !== undefined) {
+    const mins = Math.max(0, Math.round((e.resetMs - nowMs) / 60000));
+    when = ` It resets at ${fmtUtc(e.resetMs)} (${fmtLocal(e.resetMs)} LT), in ${mins >= 60 ? `${Math.floor(mins / 60)} h ${mins % 60} min` : `${mins} min`}.`;
+  }
+  return `Open-Meteo's free ${what} limit for your network connection is used up (a reload of a route you have already loaded costs nothing, a new route costs about 100 calls).${when}`;
+}
+
+/** Rough cost of one fetch in free-tier "calls": points × variables ÷ 10 (measured 2026-12-11), independent of the number of hours. */
+export const estimateCalls = (m: ModelDef, points: number): number => Math.ceil((points * hourlyVariables(m).length) / 10);
+
 async function getJson(url: string, status?: StatusFn, attempt = 0): Promise<{ json: unknown; headers: Headers }> {
   // 'no-cache': always revalidate. The metadata has no Cache-Control, so the browser would otherwise reuse it heuristically for
   // minutes (missing a new run, or pairing fresh data with a stale run time); offline this fails with a TypeError -> stored-run fallback.
   const r = await fetch(url, { cache: 'no-cache' });
-  if (r.status === 429 && attempt < 2) {
-    const reset = Number(r.headers.get('X-RateLimit-Reset'));
-    const waitS = Number.isFinite(reset) && reset > 0 ? Math.min(65, Math.max(5, reset - Date.now() / 1000 + 1)) : 62;
+  if (r.status === 429) {
+    const e = await rateLimitFromResponse(r);
+    // a per-minute limit clears within a minute: wait and retry. An hourly / daily limit does not: say so at once.
+    if (e.scope !== 'minute' || attempt >= 2) throw e;
+    const waitS = e.resetMs !== undefined ? Math.min(65, Math.max(5, e.resetMs / 1000 - Date.now() / 1000 + 1)) : 62;
     for (let s = Math.ceil(waitS); s > 0; s--) {
-      status?.(`Open-Meteo rate limit reached — waiting ${s} s…`);
+      status?.(`Open-Meteo per-minute limit reached — waiting ${s} s…`);
       await new Promise((res) => setTimeout(res, 1000));
     }
     return getJson(url, status, attempt + 1);
@@ -129,7 +165,7 @@ export function routeKey(model: ModelId, runInitMs: number, pts: { lat: number; 
 export const lastKey = (model: ModelId, pts: { lat: number; lon: number }[]): string =>
   `om-last|${model}|${hashString(pts.map((p) => `${p.lat.toFixed(3)},${p.lon.toFixed(3)}`).join(';'))}|${VARSET_VERSION}`;
 
-export async function fetchModelData(model: ModelId, pts: { lat: number; lon: number }[], status?: StatusFn): Promise<{ data: ModelData; fromCache: boolean; offline?: boolean }> {
+export async function fetchModelData(model: ModelId, pts: { lat: number; lon: number }[], status?: StatusFn): Promise<{ data: ModelData; fromCache: boolean; offline?: boolean; rateLimited?: RateLimitError }> {
   const m = MODELS[model];
   for (let round = 0; round < 3; round++) {
     let runInit: number;
@@ -153,8 +189,17 @@ export async function fetchModelData(model: ModelId, pts: { lat: number; lon: nu
     let times: number[] = [];
     for (let i = 0; i < pts.length; i += chunk) {
       const part = pts.slice(i, i + chunk);
-      status?.(`Fetching ${m.label}: points ${i + 1}–${i + part.length} of ${pts.length}…`);
-      const { json } = await getJson(buildForecastUrl(m, part, startMs, endMs), status);
+      status?.(`Fetching ${m.label}: points ${i + 1}–${i + part.length} of ${pts.length}… (about ${estimateCalls(m, pts.length)} free calls)`);
+      let json: unknown;
+      try { json = (await getJson(buildForecastUrl(m, part, startMs, endMs), status)).json; }
+      catch (e) {
+        // hourly / daily limit: use the last stored run for this route if there is one, otherwise say what happened
+        if (e instanceof RateLimitError) {
+          const last = await cacheGet<ModelData>(lastKey(model, pts));
+          if (last) return { data: last, fromCache: true, rateLimited: e };
+        }
+        throw e;
+      }
       const arr = (Array.isArray(json) ? json : [json]) as Record<string, unknown>[];
       if (arr.length !== part.length) throw new OpenMeteoError(`expected ${part.length} locations, got ${arr.length}`);
       arr.forEach((o, k) => {

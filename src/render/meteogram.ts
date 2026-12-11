@@ -92,9 +92,12 @@ export function drawMeteogram(ctx: CanvasRenderingContext2D, W: number, H: numbe
       const v = s.v[i]; if (v === null) return;
       if (opt.highContrast) { if (v < 10) return; ctx.fillStyle = hcPat[cloudPatternKind(v / 100)]; }
       else ctx.fillStyle = `rgba(${C.cloud[0]},${C.cloud[1]},${C.cloud[2]},${(v / 100).toFixed(3)})`;
-      ctx.fillRect(X(t) - hourW / 2, by + 1, hourW, 14);
-      if (opt.highContrast) { ctx.strokeStyle = '#000'; ctx.lineWidth = 0.6; ctx.strokeRect(X(t) - hourW / 2 + 0.3, by + 1.3, hourW - 0.6, 13.4); }
-      if (hourW >= 24) { ctx.fillStyle = opt.highContrast ? '#000' : v > 55 ? '#fff' : C.text; ctx.font = '9px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillText(String(Math.round(v)), X(t), by + 11); ctx.textAlign = 'left'; ctx.font = '11px system-ui, sans-serif'; }
+      // a cell is centred on its hour: clip it to the plot so the first / last cell does not cover the row labels
+      const cl = Math.max(x0, X(t) - hourW / 2), cr = Math.min(x1, X(t) + hourW / 2);
+      if (cr <= cl) return;
+      ctx.fillRect(cl, by + 1, cr - cl, 14);
+      if (opt.highContrast) { ctx.strokeStyle = '#000'; ctx.lineWidth = 0.6; ctx.strokeRect(cl + 0.3, by + 1.3, cr - cl - 0.6, 13.4); }
+      if (hourW >= 24 && cr - cl >= 14) { ctx.fillStyle = opt.highContrast ? '#000' : v > 55 ? '#fff' : C.text; ctx.font = '9px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillText(String(Math.round(v)), (cl + cr) / 2, by + 11); ctx.textAlign = 'left'; ctx.font = '11px system-ui, sans-serif'; }
     });
   });
   marksIn(y, y + ROWS.cloud); y += ROWS.cloud + GAP;

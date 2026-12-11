@@ -94,3 +94,17 @@ button.mini { font-size: 11px; padding: 1px 7px; margin-left: 6px; vertical-alig
 
 /* the hidden attribute must win over component display rules (e.g. label { display: flex }) */
 [hidden] { display: none !important; }
+
+/* meteogram legend */
+.mglegend { margin-top: 10px; border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; background: #f9fbfd; font-size: 13px; }
+.mglegend summary { font-weight: 700; cursor: pointer; }
+.mglegend ul { margin: 6px 0; padding-left: 18px; }
+.mglegend li { margin: 6px 0; line-height: 1.5; }
+.mglegend p { margin: 6px 0; }
+.sw { display: inline-block; vertical-align: middle; margin: 0 3px; }
+.sw.ln { width: 28px; height: 0; border-top: 3px solid; }
+.sw.ln.dash { border-top-style: dashed; }
+.sw.cell { width: 16px; height: 12px; border: 1px solid #b8c4d0; }
+.sw.bar { width: 9px; height: 13px; }
+.sw.vline { width: 0; height: 14px; border-left: 2px dashed #c2185b; }
+@media print { .mglegend { break-inside: avoid; } }

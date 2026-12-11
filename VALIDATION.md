@@ -1,6 +1,6 @@
 # Validation
 
-Automated checks (`npm test`, 145 tests) cover the maths: great-circle sampling, ETA/wind iteration, time interpolation,
+Automated checks (`npm test`, 152 tests) cover the maths: great-circle sampling, ETA/wind iteration, time interpolation,
 ln p interpolation, ISA flight-level pressures, head/tailwind, terrain masking, LCL, cloud rules, sanity checks, time zones,
 Phase 2: wind/temp table, pressure-at-height, Skew-T maths, runway components and 15-minute/hourly merging, METAR/TAF decoding on saved **real** aviationweather.gov data, and the Worker handler. Plus a **golden snapshot** (`tests/__snapshots__`) of the computed cross-section data for a saved ICON-D2 response
 (`tests/fixtures/icon-d2-ebzw-ebaw.json`, run 2026-12-11 15:00Z). If a snapshot changes, check that the change is intended before updating it.
@@ -119,3 +119,10 @@ Found and fixed while building Phase 3:
 * The wind used just after take-off is the wind at the field elevation (not the cruise wind); the weather after the stop is taken from the forecast at the *later* time.
 * Tests use a no-wind atmosphere where ground speed equals TAS, so a stop adds exactly the ground time (15 min → +0.25 h) and a via point without `*` changes nothing.
 * The route with a via airport could not be re-run on live data in the session that built this (the free Open-Meteo quota was used up by testing); it was run in the real app with the saved ICON-D2 fixture answering the API calls.
+
+## Rate limit behaviour
+
+* Verified against the real 429 the API returned on 2026-12-11 (headers `X-RateLimit-Limit 10000`, `Remaining 0`, `Reset`, `Window 86400`, `Retry-After`, body "Daily API request limit exceeded"): the daily limit is recognised, the reset time is shown in UTC and Brussels time, and the app does not sit through a countdown.
+* With a stored run for the route the app uses it (red notice); without one it explains the limit. Tested in the real app with mocked responses (a newer run whose download is refused, and a browser with no cache).
+* Found while doing it: the notice was erased by the next recompute (the status line reset any red message) → it now persists until the next update.
+* The reset time to trust is the one in the message / the `X-RateLimit-Reset` header (midnight UTC for the daily window).

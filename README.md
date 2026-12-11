@@ -11,7 +11,7 @@ ICON-EU, ECMWF IFS 0.25°). Static site (Vite + TypeScript, Canvas 2D, Leaflet),
 ```bash
 npm install
 npm run dev          # http://localhost:5173   (on WSL + /mnt/c set CHOKIDAR_USEPOLLING=1 so edits are picked up)
-npm test             # Vitest (145 tests)
+npm test             # Vitest (152 tests)
 npm run fetch:weather    # METAR/TAF snapshot into public/data for local development
 npm run build        # type-check + static build in dist/
 npm run build:airports   # regenerate src/data-build/airports.json from OurAirports
@@ -59,6 +59,20 @@ npm run build:airports   # regenerate src/data-build/airports.json from OurAirpo
    The simple mask "in cloud and −15 ≤ T ≤ 0 °C" remains as an optional layer (off by default). ICON-D2's `convective_cloud_base/top` were 0.0 in every hour of three summer test runs, so they are not used.
 8. **Convection flag:** CAPE ≥ 300 J/kg → TCU, ≥ 1000 → CB. **Heuristic placeholders, unvalidated** (`met/cloud.ts`, one place to change). Convective cloud base/top are fetched for ICON-D2 but not drawn yet (the API returned 0.0 in a non-convective situation, so their meaning needs checking in a convective case first).
 9. **Sanity checks** (`met/sanity.ts`): RH outside 0–100 %, non-increasing geopotential height → red banner and the column is **not plotted**; temperature inversions are noted in the legend.
+
+## Open-Meteo's free allowance — what costs what
+
+The free tier gives **600 calls per minute, 5 000 per hour and 10 000 per day per network connection**. A forecast request costs about *points × variables ÷ 10* calls (independent of the number of hours); the elevation and run-metadata requests are nearly free. In practice:
+
+| Action | Cost |
+|---|---|
+| a **new route** (≈ 9 model points, ICON-D2) plus the meteograms | ≈ 80 + ≈ 10 calls |
+| the **same route again** while the model run is unchanged | **0** (served from the browser cache; the run metadata is free) |
+| moving the departure slider, changing cruise altitude, cloud settings, span, layers | **0** (recomputed from the cached data) |
+| **Compare models** (4 more models) | ≈ 240–350 calls — the panel shows the estimate before you press |
+| a station-mode (single airport) fetch | ≈ 9 calls |
+
+When the allowance runs out the app says **which limit** (per-minute limits are waited out, hourly/daily ones are not), **when it resets** (UTC and local) and, if it has one, **uses the last stored run** for that route with a red notice instead of failing. Automated tests must not hit the live API from fresh browsers (each fresh browser re-downloads everything): use the saved fixtures / mocked responses, as the scripts in `scripts/` and the Playwright checks in this project's history do.
 
 ## Via points: overflight or stop
 
