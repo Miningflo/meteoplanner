@@ -1,0 +1,33 @@
+// Route text -> waypoints. Tokens: ICAO code or "lat,lon" (decimal degrees), separated by whitespace / ">" / "→".
+import { findAirport } from '../data/airports';
+
+export interface Waypoint { name: string; lat: number; lon: number; elevFt?: number; icao?: string }
+
+export class RouteParseError extends Error {}
+
+export function parseRoute(text: string): Waypoint[] {
+  const tokens = text.split(/[\s>→;]+/).map((t) => t.trim()).filter(Boolean);
+  const wps: Waypoint[] = [];
+  for (const tok of tokens) {
+    const ll = /^(-?\d+(?:\.\d+)?)[,/](-?\d+(?:\.\d+)?)$/.exec(tok);
+    if (ll) {
+      const lat = +ll[1], lon = +ll[2];
+      if (Math.abs(lat) > 90 || Math.abs(lon) > 180) throw new RouteParseError(`coordinates out of range: ${tok}`);
+      wps.push({ name: `${lat.toFixed(2)},${lon.toFixed(2)}`, lat, lon });
+      continue;
+    }
+    if (/^[A-Za-z]{4}$/.test(tok)) {
+      const a = findAirport(tok);
+      if (!a) throw new RouteParseError(`unknown ICAO code ${tok.toUpperCase()} (bundled: BE, NL, LU, DE, FR, GB)`);
+      wps.push({ name: a.icao, lat: a.lat, lon: a.lon, elevFt: a.elevFt ?? undefined, icao: a.icao });
+      continue;
+    }
+    throw new RouteParseError(`cannot read "${tok}" — use an ICAO code or lat,lon`);
+  }
+  if (wps.length < 2) throw new RouteParseError('enter at least a departure and a destination');
+  return wps;
+}
+
+export function routeToText(wps: Waypoint[]): string {
+  return wps.map((w) => (w.icao ?? `${w.lat.toFixed(4)},${w.lon.toFixed(4)}`)).join(' ');
+}

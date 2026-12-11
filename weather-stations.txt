@@ -1,0 +1,10 @@
+# Stations whose METAR/TAF are fetched by the scheduled GitHub Actions job (scripts/fetch-weather.mjs)
+# and published as data/metar.json and data/taf.json next to the app. One ICAO code per line (or several per line);
+# '#' starts a comment. Stations that have no METAR/TAF in the open feed are simply skipped (the job prints which).
+# Add the airports you fly to or use as alternates: anything not listed here is not available offline of the proxy.
+EBLG EHBK EHEH EBAW EBBR EBCI
+EBBL      # Kleine Brogel: expected to be missing from the open feed (military, skeyes only)
+EBOS
+ELLX EDDK EDDL
+EHRD EHAM
+LFQQ

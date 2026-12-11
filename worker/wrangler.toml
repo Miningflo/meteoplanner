@@ -1,0 +1,10 @@
+# Cloudflare Worker for Meteo Planner: METAR/TAF proxy (aviationweather.gov has no CORS headers).
+# NOT deployed. Deploying needs a (free) Cloudflare account — see README.md.
+name = "meteo-planner-proxy"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[vars]
+# Comma-separated list of origins allowed to call the proxy, e.g. "https://<user>.github.io"
+# Empty = any origin (the data is public weather text; the allowlist of upstream URLs is what limits abuse).
+ALLOWED_ORIGINS = ""

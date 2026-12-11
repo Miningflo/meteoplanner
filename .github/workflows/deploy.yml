@@ -1,0 +1,41 @@
+name: Deploy to GitHub Pages
+# Runs on every push to main, by hand, and every 20 minutes: the scheduled runs rebuild the site and publish a fresh
+# METAR/TAF snapshot (data/metar.json, data/taf.json) next to the app, so the browser can read it without CORS or a proxy.
+# GitHub: scheduled workflows run at most every 5 minutes, can be delayed when GitHub is busy (avoid the top of the hour),
+# and run on the default branch only. The Pages "10 builds per hour" soft limit does not apply to custom workflows.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '7,27,47 * * * *'
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false   # a scheduled run must not cancel a deploy of new code (or the other way round)
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+      - run: npm ci
+      - run: npm test
+        if: github.event_name != 'schedule'
+      - run: npm run build
+      - name: Fetch METAR/TAF snapshot
+        run: node scripts/fetch-weather.mjs dist/data
+        continue-on-error: ${{ github.event_name != 'schedule' }}   # a failed fetch on a scheduled run keeps the previous deploy
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: dist }
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: '${{ steps.deployment.outputs.page_url }}' }
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

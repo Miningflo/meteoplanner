@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Meteo Planner — low-level route weather (EBZW)</title>
+  <meta name="description" content="GRAMET-style route cross-section, surface to FL100, from open model data." />
+  <meta name="theme-color" content="#14304d" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+</head>
+<body>
+  <header class="top">
+    <h1>Meteo Planner</h1>
+    <span class="sub">low-level route weather · surface–FL100 · Belgium</span>
+  </header>
+
+  <main>
+    <section class="panel controls" aria-label="Flight inputs">
+      <div class="row">
+        <label class="grow">Route <small>ICAO or lat,lon, separated by spaces</small>
+          <input id="route" type="text" value="EBZW EBAW" spellcheck="false" autocapitalize="characters" />
+        </label>
+        <button id="update" class="primary" type="button">Update</button>
+      </div>
+
+      <div class="row">
+        <label>Alternate <small>optional ICAO</small>
+          <input id="alt" type="text" size="6" spellcheck="false" autocapitalize="characters" placeholder="EBLG" />
+        </label>
+        <label>Model
+          <select id="model"></select>
+        </label>
+        <label>Cruise altitude <small>ft AMSL or FLnnn</small>
+          <input id="cruise" type="text" value="3500" size="7" />
+        </label>
+      </div>
+
+      <fieldset>
+        <legend>Departure</legend>
+        <div class="row">
+          <input id="dep" type="datetime-local" />
+          <label class="inline"><input type="radio" name="zone" value="UTC" checked /> UTC</label>
+          <label class="inline"><input type="radio" name="zone" value="Europe/Brussels" /> Local (Brussels)</label>
+        </div>
+        <div class="row quick">
+          <button type="button" id="q1">now +1 h</button>
+          <button type="button" id="q3">now +3 h</button>
+          <button type="button" id="qtom">tomorrow 09:00 LT</button>
+        </div>
+        <label class="slider">Shift <output id="shiftOut">±0 h</output>
+          <input id="shift" type="range" min="-6" max="6" step="0.25" value="0" />
+        </label>
+        <div id="depInfo" class="info"></div>
+      </fieldset>
+
+      <details>
+        <summary>Aircraft profile</summary>
+        <div class="grid2">
+          <label>TAS (kt)<input id="tas" type="number" min="40" max="250" step="1" /></label>
+          <label>Climb (ft/min)<input id="climb" type="number" min="100" max="3000" step="50" /></label>
+          <label>Descent (ft/min)<input id="descent" type="number" min="100" max="3000" step="50" /></label>
+          <label>Service ceiling (ft)<input id="ceiling" type="number" min="3000" max="30000" step="500" /></label>
+          <label>Crosswind limit (kt) <small>optional, draws a line in the meteograms</small><input id="crossLimit" type="number" min="0" max="40" step="1" placeholder="none" /></label>
+        </div>
+        <small>Default: Tecnam P-Mentor (Rotax 912iSc). Saved in this browser.</small>
+      </details>
+
+      <details>
+        <summary>Clouds &amp; display</summary>
+        <div class="row">
+          <label class="inline"><input type="radio" name="cloud" value="model" checked /> Model cloud cover ≥</label>
+          <input id="ccThr" type="number" min="1" max="99" value="25" size="3" /> %
+        </div>
+        <div class="row">
+          <label class="inline"><input type="radio" name="cloud" value="rh" /> RH-derived (effective RH ≥</label>
+          <input id="rhThr" type="number" min="50" max="100" value="90" size="3" /> %)
+        </div>
+        <label>Convective cover for the icing index (%) <small>no model provides it; 0 = convective term off, index ≤ 50</small>
+          <input id="convPct" type="number" min="0" max="100" step="5" value="0" />
+        </label>
+        <div class="layers" id="layers"></div>
+        <div class="grid2">
+          <label>Sample spacing (km)<input id="sampleKm" type="number" min="2" max="20" step="1" value="5" /></label>
+          <label>Model-fetch spacing (km)<input id="fetchKm" type="number" min="2" max="40" step="1" value="10" /></label>
+          <label>Chart top (ft)<input id="yMax" type="number" min="4000" max="15000" step="1000" value="12000" /></label>
+        </div>
+        <small>A finer fetch spacing costs more of the free Open-Meteo allowance (cost ≈ points × variables ÷ 10 per request, 600 per minute, 10 000 calls per day).</small>
+      </details>
+      <details>
+        <summary>Data sources</summary>
+        <label>METAR/TAF proxy URL <small>optional. Empty = use the snapshot that the scheduled GitHub Actions job publishes next to the app (data/metar.json). A Cloudflare Worker from /worker gives live, on-demand reports for any airport.</small>
+          <input id="workerUrl" type="text" spellcheck="false" placeholder="https://meteo-planner-proxy.&lt;account&gt;.workers.dev" />
+        </label>
+      </details>
+    </section>
+
+    <section class="panel mapwrap" aria-label="Route map">
+      <div id="map"></div>
+      <div class="row radar">
+        <label class="inline"><input type="checkbox" id="radarOn" /> Radar (RainViewer)</label>
+        <input type="range" id="radarFrame" min="0" max="0" value="0" step="1" disabled />
+        <button type="button" id="radarPlay" class="mini" disabled>▶</button>
+        <output id="radarTime" class="info"></output>
+      </div>
+      <small>Click the map to add a via point · drag markers to move them · right-click a via point to remove it · then press Update.<br>
+      Radar: observed frames only, 10-minute steps, native zoom up to 7, free for personal/educational use (RainViewer asks for credit and caching), loaded only when switched on. No open satellite layer is offered: RainViewer's free API has none and the EUMETSAT licence could not be read — use the EUMETSAT view link under <i>Official products</i>.</small>
+    </section>
+
+    <section class="panel chartwrap" aria-label="Route cross-section">
+      <div class="row tools">
+        <button type="button" id="pngChart" title="Download the cross-section as a PNG with the disclaimer footer">Export PNG</button>
+        <label class="inline"><input type="checkbox" id="hc" /> High contrast (print / outdoor)</label>
+        <button type="button" id="printBtn" title="Print the page: controls and map are hidden">Print</button>
+      </div>
+      <div id="status" role="status"></div>
+      <div id="banner" class="banner" hidden></div>
+      <div class="canvaswrap"><canvas id="chart" aria-label="Route cross-section chart"></canvas></div>
+      <pre id="readout">Hover or tap the chart to read the values behind every point.</pre>
+      <div id="legend" class="legend"></div>
+    </section>
+
+    <section class="panel wide" aria-label="Wind and temperature table">
+      <h2>Wind &amp; temperature along the route <small>GAMET section II style — model-derived, not the official GAMET</small></h2>
+      <div id="table" class="scroll"></div>
+    </section>
+
+    <section class="panel wide" aria-label="Forecast soundings">
+      <h2>Forecast soundings <button type="button" class="mini" data-png="soundings">PNG</button> <small>Skew-T at departure and destination, for the ETA at each</small></h2>
+      <div id="soundings" class="two"></div>
+    </section>
+
+    <section class="panel wide" aria-label="Airfield meteograms">
+      <h2>Airfield meteograms <button type="button" class="mini" data-png="meteograms">PNG</button> <small>departure, destination, alternate</small></h2>
+      <div id="meteoStatus" class="info"></div>
+      <div id="meteograms"></div>
+    </section>
+
+    <section class="panel wide" aria-label="Model agreement">
+      <h2>Model agreement <button type="button" class="mini" data-png="agreement">PNG</button> <small>cloud base, freezing level and cruise wind from several models, same route and time</small></h2>
+      <div class="row" id="agreePick"></div>
+      <div class="row"><button type="button" id="agreeBtn" class="primary">Compare models</button><span id="agreeStatus" class="info"></span></div>
+      <div id="agreement"></div>
+      <div id="agreeNotes" class="note"></div>
+    </section>
+
+    <section class="panel wide" aria-label="METAR and TAF">
+      <h2>METAR / TAF <small>aviationweather.gov via your proxy; stale if older than 75 min</small></h2>
+      <div id="metar"></div>
+    </section>
+
+    <section class="panel wide" aria-label="Official products">
+      <h2>Official products <small>links only — nothing is fetched or stored from skeyes</small></h2>
+      <div id="products"></div>
+    </section>
+  </main>
+
+  <footer>
+    <p class="disclaimer">Planning aid only — not an official briefing. Check GAMET, LL SIGWX, TAF/METAR, AIRMET/SIGMET via skeyes.</p>
+    <p class="attrib">Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a> (CC BY 4.0; model output of DWD and ECMWF open data) · terrain: Open-Meteo 90 m DEM · airports: OurAirports · map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</p>
+  </footer>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
